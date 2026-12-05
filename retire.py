@@ -180,7 +180,7 @@ def retire_pillar(store, cfg, n, log=print):
 
     # 1. stamp the pillar's papers (pillar_of with the current pillars and keywords, before anything changes)
     stamped = back = 0
-    for p in store.where("COALESCE(grp,'ieee') != 'beyond' AND retired_pillar IS NULL"):
+    for p in store.where("COALESCE(grp,'ieee') NOT IN ('beyond','ai4ic') AND retired_pillar IS NULL"):
         if _is_mine(p, n, kwmap):
             upd = {"retired_pillar": key, "pillar": None}
             if store.db.execute(f"SELECT 1 FROM papers WHERE doi=? AND {UNREVIEWED}", (p["doi"],)).fetchone():
@@ -277,7 +277,7 @@ def delete_pillar(store, cfg, n, log=print):
     name = names[n - 1]
     kwmap = catalog._kw_pillars(cfg)
     gone_papers = back = kept = 0
-    for p in store.where("COALESCE(grp,'ieee') != 'beyond' AND retired_pillar IS NULL"):
+    for p in store.where("COALESCE(grp,'ieee') NOT IN ('beyond','ai4ic') AND retired_pillar IS NULL"):
         if _is_mine(p, n, kwmap):
             upd = {"pillar": 0}  # no pillar: a digest's Pillar line or keyword votes never re-file it
             if store.db.execute(f"SELECT 1 FROM papers WHERE doi=? AND {UNREVIEWED}", (p["doi"],)).fetchone():

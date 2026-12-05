@@ -135,6 +135,7 @@ def group_hits(groups, cfg):
 
 # ---------- v3.4.2: Short Title + Scope paragraph → a planned dive spec ----------
 # spec = {"title", "prompt", "core": [[term, synonym, …], …] (2–4 groups: a paper needs all but one),
+#         "required": [index, …] (v3.4.3: 🔒 groups a paper must match; default [0] = the defining concept),
 #         "boosters": [term, …] (soft +score), "exclude": [term, …] (NOT), "power_nw": float|None, "seeds": [doi, …]}
 BOOSTER_WORDS = {"power", "cmos", "bjt", "calibration", "calibrated", "trim", "trimming", "trimmed", "biased", "bias",
                  "efficient", "efficiency", "accurate", "accuracy", "compact", "robust", "fast", "digital", "analog",
@@ -225,8 +226,114 @@ def clean_spec(spec):
     if len(prompt) > 2000:
         raise ValueError("spec: the scope paragraph is at most 2,000 characters")
     return {"title": clean_title(spec.get("title")), "prompt": prompt.strip(), "core": out_core,
+            "required": clean_required(spec.get("required"), len(out_core)),
             "boosters": terms("boosters", 20), "exclude": terms("exclude", 20), "power_nw": p,
             "seeds": [d.strip().lower() for d in seeds]}
+
+
+def clean_required(req, n):
+    """v3.4.3: the 🔒 core groups a paper must match (indices). Missing (an older spec) = [0]: the first group is
+    the defining concept; [] = none locked (only "all groups but one")."""
+    if req is None:
+        return [0] if n else []
+    if not isinstance(req, list) or not all(isinstance(i, int) and not isinstance(i, bool) for i in req):
+        raise ValueError("spec: required is a list of core group numbers")
+    return sorted({i for i in req if 0 <= i < n})
+
+
+def required_of(spec, groups):
+    """The 🔒 group indices of a spec (none without a spec: a typed --topic query keeps "all groups but one")."""
+    return clean_required(spec.get("required"), len(groups)) if spec else []
+
+
+def core_gate(groups, text, required=()):
+    """→ (passes, matched group count): every 🔒 required group, and all groups but one (v3.4.3 anchor lock)."""
+    hit = [any(fetcher._kw_hit(t, text) for t in g) for g in groups]
+    n = sum(hit)
+    return (n >= max(1, len(groups) - 1) and all(hit[i] for i in required if i < len(hit))), n
+
+
+# ---------- v3.4.4: precision fixes for planned dives ----------
+# boosters that every IC abstract has (or that the power ceiling already scores): they never raise a ranking
+GENERIC_BOOSTERS = {"cmos", "silicon", "measured", "measurement", "measurements", "low power", "power", "chip",
+                    "circuit", "circuits", "design", "integrated", "efficient", "novel", "analog", "digital", "fj",
+                    "nw", "pw", "µw", "μw", "uw", "ultra low power", "energy efficient", "process", "technology"}
+POWER_TERM_RX = re.compile(r"(?i)nano-?watt|pico-?watt|micro-?watt|\d\s?-?\s?(?:nw|pw|µw|μw|uw)\b|\b(?:sub-?)?(?:nw|pw|µw|uw)\b|nw-level")
+
+
+def norm_term(t):
+    return re.sub(r"[\s-]+", " ", str(t or "").lower()).strip()
+
+
+def fold_term(t):
+    """norm_term with plain English plurals folded per word ('temperature sensors' == 'temperature sensor'); for merging."""
+    return " ".join(w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w for w in norm_term(t).split())
+
+
+def power_rx(limit_nw):
+    """The numeric power regex of the old --topic parser ('20 nW', '490-pW'); µW too for a ceiling ≥ 1 µW."""
+    units = "nW|pW" if (limit_nw or 0) < 1000 else "nW|pW|µW|μW|uW"
+    return f"re:power::\\d\\s?-?\\s?({units})\\b"
+
+
+def gate_groups(spec):
+    """A spec's core groups as the gate uses them: with a power ceiling, a power-like group (nanowatt, sub-100 nW, …)
+    also matches any number in nW / pW (v3.4.4: a planned spec had lost this, so '20 nW' matched nothing)."""
+    groups = [list(g) for g in spec.get("core") or []]
+    if spec.get("power_nw"):
+        for g in groups:
+            if any(POWER_TERM_RX.search(str(t)) for t in g) and not any(str(t).startswith("re:") for t in g):
+                g.append(power_rx(spec["power_nw"]))
+    return groups
+
+
+def merge_groups(groups, required=()):
+    """v3.4.4 (AI-planned specs, like plan_spec's merge): a group that shares a term with an earlier one, or whose
+    first term contains the earlier first term as a word ("low-leakage" ⊃ "leakage"), is folded into it. For the
+    latter only the terms that carry that word come along ("leakage reduction" yes; "power gating", "stacking" no),
+    so a near-duplicate group can neither count one concept twice nor drag in an opposite sense.
+    → (groups, required remapped to the merged indices)."""
+    out, where = [], []
+    for g in groups:
+        nts = {fold_term(t) for t in g}
+        j, mode = None, None
+        for k, m in enumerate(out):
+            if nts & {fold_term(t) for t in m}:
+                j, mode = k, "union"
+                break
+            a, b = fold_term(m[0]), fold_term(g[0])
+            short, long_ = (a, b) if len(a) <= len(b) else (b, a)
+            if len(short) >= 4 and short != long_ and re.search(rf"\b{re.escape(short)}\b", long_):
+                j, mode = k, short
+                break
+        if j is None:
+            out.append(list(g))
+            where.append(len(out) - 1)
+            continue
+        have = {fold_term(t) for t in out[j]}
+        for t in g:
+            if fold_term(t) not in have and (mode == "union" or re.search(rf"\b{re.escape(mode)}\b", fold_term(t))):
+                out[j].append(t)
+                have.add(fold_term(t))
+        out[j] = out[j][:16]
+        where.append(j)
+    return out, sorted({where[i] for i in required if 0 <= i < len(where)})
+
+
+def useful_boosters(boosters, core):
+    """Boosters minus the generic ones and minus terms that are already core synonyms (v3.4.4)."""
+    core_t = {norm_term(t) for g in core for t in g}
+    return [b for b in boosters or [] if norm_term(b) not in GENERIC_BOOSTERS and norm_term(b) not in core_t]
+
+
+def rel_floor(scores, cfg):
+    """v3.4.4: the lowest relevance a dive picks: max(topic.min_rel (10), topic.min_rel_frac (0.5) × the best score);
+    when even the best paper scores below min_rel (a one-concept query), only the fraction applies. Slots below the
+    floor stay empty instead of being padded with marginal papers."""
+    tc = cfg.get("topic") or {}
+    top = max(scores, default=0)
+    base, frac = float(tc.get("min_rel", 10)), float(tc.get("min_rel_frac", 0.5))
+    return max(base, frac * top) if top >= base else frac * top
 
 
 def plan_spec(prompt, cfg, title="", seeds=()):
@@ -274,13 +381,20 @@ def plan_spec(prompt, cfg, title="", seeds=()):
     if len(core) > 4:
         boost += [g[0] for g in core[4:]]
         core = core[:4]
+    # v3.4.3: the most specific group (fewest local hits, > 0) goes first and is 🔒 required: in a 0-token plan it is
+    # the best guess at the defining mechanism ("leakage", not "sensor"); the user can move the lock in STARTUP.html
+    if len(core) > 1:
+        hn = {str(g[0]).lower(): n for g, n in zip(groups, hits)}  # _era() copies a group: match on its first term
+        core.sort(key=lambda g: hn.get(str(g[0]).lower()) or 10 ** 9)
     note = ""
     if cjk and cjk > len(re.findall(r"[A-Za-z]", text)):
         note = "The scope is mostly not in English: ✨ AI Extract Concepts reads it and answers in English (or write the scope in English)."
     elif not core:
         note = "No concept words found: add the circuit or mechanism you are after."
     spec = {"title": clean_title(title) or auto_title(core, limit), "prompt": str(prompt or "").strip()[:2000],
-            "core": core, "boosters": list(dict.fromkeys(boost))[:20], "exclude": excl[:20], "power_nw": limit,
+            "core": core, "required": [0] if core else [],
+            "boosters": useful_boosters(list(dict.fromkeys(boost)), core)[:20],  # v3.4.4: no generic boosters
+            "exclude": excl[:20], "power_nw": limit,
             "seeds": list(dict.fromkeys(d for d in sd if DOI_RX.fullmatch(d)))[:10], "source": "0-token", "note": note}
     return spec
 
@@ -298,7 +412,8 @@ def spec_info(spec, cfg):
     q = store_mod.fts_any([t for g in core for t in g])
     if not sp.exists() or not q:
         return out
-    need, split, y0 = max(1, len(core) - 1), cfg["topic"]["recent_from_year"], min_year(cfg)
+    split, y0, req = cfg["topic"]["recent_from_year"], min_year(cfg), clean_required(spec.get("required"), len(core))
+    gates = gate_groups(spec)  # v3.4.4: + the numeric nW / pW regex in a power group
     try:
         c = sqlite3.connect(f"file:{sp.as_posix()}?mode=ro", uri=True, timeout=5)
         rows = c.execute("SELECT p.title, p.abstract, p.index_terms, p.published FROM papers_fts f JOIN papers p "
@@ -312,7 +427,7 @@ def spec_info(spec, cfg):
         except ValueError:
             it = ""
         text = f"{title} {abstract or ''} {it}"
-        if sum(1 for g in core if any(fetcher._kw_hit(t, text) for t in g)) < need:
+        if not core_gate(gates, text, req)[0]:  # v3.4.3: 🔒 required groups + all but one
             continue
         if any(fetcher._kw_hit(x, f"{title} {abstract or ''}") for x in spec.get("exclude") or []):
             continue
@@ -326,28 +441,44 @@ def spec_info(spec, cfg):
 AI_PROMPT = """You plan a literature search for an engineering researcher (default field: analog / mixed-signal IC design).
 Read the scope below. It may be written in Chinese or mixed languages. Answer with ONE JSON object and nothing else,
 in ENGLISH ONLY:
-{{"title": "2-6 word English title", "core_groups": [["term", "synonym", "..."], ...], "boosters": ["term", ...],
- "power_ceiling_nw": number or null, "exclude": ["term", ...]}}
+{{"title": "2-6 word English title", "core_groups": [["term", "synonym", "..."], ...], "required": [0],
+ "boosters": ["term", ...], "power_ceiling_nw": number or null, "exclude": ["term", ...]}}
 Rules: 2-4 core_groups, each 2-6 English synonyms that a paper title or abstract would use, bridging older (2000s-2010s)
 and current terminology (e.g. "subthreshold", "weak inversion"; "gate leakage", "tunneling current"; "PTAT", "bandgap").
-boosters = optional modifiers or metrics (they only raise the ranking). exclude = topics the scope says to leave out.
+core_groups[0] MUST be the defining technical concept: the circuit mechanism or technique the scope is really about
+(e.g. "leakage-based biasing", "chopper stabilization"), never a broad word such as sensor, circuit, low-power or CMOS.
+Every paper must match core_groups[0]; a paper may miss at most one of the other groups.
+required = the indices of the groups a paper must match: always [0], plus another index only if the scope calls that
+concept essential. Never split one concept into two groups, and never put the opposite sense of the scope in a group
+(a scope about leakage-BASED biasing must not get a "leakage reduction / power gating" group).
+A power limit ("below 100 nW", "sub-µW") goes ONLY into power_ceiling_nw, not into a core group.
+boosters = optional modifiers or metrics (they only raise the ranking): specific ones only, not generic words such as
+cmos, silicon, measured or low power. exclude = topics the scope says to leave out.
 Lowercase terms except acronyms. No regular expressions.
 Scope: {scope}
 Title hint (may be empty): {title}"""
 
 
+def plan_model(cfg):
+    """v3.4.3: the model for ✨ AI concept planning: config.json claude.plan_model (default sonnet; was haiku)."""
+    m = str((cfg.get("claude") or {}).get("plan_model") or "sonnet").strip()
+    return m if re.fullmatch(r"[A-Za-z0-9._\[\]-]{2,60}", m) else "sonnet"
+
+
 def ai_extract(prompt, cfg, title="", seeds=()):
-    """✨ AI Extract Concepts: one small `claude -p --model haiku` call → an English spec (checked like a typed one)."""
+    """✨ AI Extract Concepts: one small `claude -p --model <claude.plan_model>` call → an English spec (checked like a
+    typed one). v3.4.3: the default plan in STARTUP.html whenever the Claude CLI is there and 0-Token Fast Mode is off."""
     import subprocess
     import sys
     cc = cfg.get("claude") or {}
+    model = plan_model(cfg)
     cmd = [cc.get("command") or "claude", "-p", "--output-format", "text", "--tools", "", "--strict-mcp-config",
-           "--model", "haiku"]
+           "--model", model]
     r = subprocess.run(cmd, input=AI_PROMPT.format(scope=str(prompt or "")[:2000], title=clean_title(title)),
-                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180,
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300,
                        cwd=fetcher.HERE, shell=(sys.platform == "win32"))
     if r.returncode != 0 or "{" not in (r.stdout or ""):
-        raise RuntimeError(f"claude -p (haiku) failed (exit {r.returncode}): {(r.stderr or r.stdout or '')[-300:]}")
+        raise RuntimeError(f"claude -p ({model}) failed (exit {r.returncode}): {(r.stderr or r.stdout or '')[-300:]}")
     t = r.stdout[r.stdout.index("{"):r.stdout.rindex("}") + 1]
     try:
         j = json.loads(t)
@@ -357,12 +488,21 @@ def ai_extract(prompt, cfg, title="", seeds=()):
     core = [g for g in core if g][:4]
     p = j.get("power_ceiling_nw")
     base = plan_spec(prompt, cfg, title, seeds)  # seeds, the exclude clauses and a fallback title
+    try:
+        req = clean_required(j.get("required") if core else base["required"], len(core or base["core"]))
+    except ValueError:
+        req = [0]
+    req = req or [0]
+    if core:  # v3.4.4: near-duplicate groups ("leakage" / "low-leakage") folded together, like plan_spec does
+        core, req = merge_groups(core, req)
+        req = req or [0]
+    core = core or base["core"]
     spec = {"title": clean_title(title) or clean_title(j.get("title")) or auto_title(core, p) or base["title"],
-            "prompt": str(prompt or "").strip()[:2000], "core": core or base["core"],
-            "boosters": [b for b in (_english(x) for x in j.get("boosters") or []) if b][:20],
+            "prompt": str(prompt or "").strip()[:2000], "core": core, "required": req,
+            "boosters": useful_boosters([b for b in (_english(x) for x in j.get("boosters") or []) if b], core)[:20],
             "exclude": list({b.lower(): b for b in reversed([b for b in (_english(x) for x in j.get("exclude") or []) if b] + base["exclude"])}.values())[::-1][:20],
             "power_nw": p if isinstance(p, (int, float)) and not isinstance(p, bool) and 0 < p <= 1e9 else base["power_nw"],
-            "seeds": base["seeds"], "source": "haiku"}
+            "seeds": base["seeds"], "source": model}
     return spec
 
 
@@ -372,13 +512,13 @@ def _powers_nw(text):
 
 def relevance(p, groups, limit, cfg, spec=None):
     """v3.4.2 with a spec: groups = its core groups; an exclude term in the title / abstract rules the paper out;
-    boosters (+1 each, ≤ +4) and seed DOIs (the paper itself +6, citing one +3) only raise the ranking."""
+    boosters (+1 each, ≤ +4) and seed DOIs (the paper itself +6, citing one +3) only raise the ranking.
+    v3.4.3: a spec's 🔒 required groups (default: the first, the defining concept) must match; the rest all but one."""
     text = f"{p['title']} {p.get('abstract') or ''} {' '.join(p.get('index_terms') or [])}"
     if spec and any(fetcher._kw_hit(x, f"{p['title']} {p.get('abstract') or ''}") for x in spec.get("exclude") or []):
         return 0, 0
-    hit_groups = sum(1 for g in groups if any(fetcher._kw_hit(t, text) for t in g))
-    need = max(1, len(groups) - 1)
-    if hit_groups < need:
+    ok, hit_groups = core_gate(groups, text, required_of(spec, groups))
+    if not ok:
         return 0, hit_groups
     title_hits = sum(1 for g in groups if any(fetcher._kw_hit(t, p["title"]) for t in g))
     # every concept matters (−4 per miss); a concept in the title says what the paper is *about* (+2)
@@ -397,7 +537,9 @@ def relevance(p, groups, limit, cfg, spec=None):
     r += {"silicon_verified": 1, "simulation_only": -4}.get(v, 0)
     r += min(2, max(0, fetcher.score(p, cfg)[0]) // 6)
     if spec:
-        r += min(4, sum(1 for b in spec.get("boosters") or [] if fetcher._kw_hit(b, text)))
+        # v3.4.4: generic boosters and core synonyms don't count; a paper that misses a core group gets at most +1
+        nb = sum(1 for b in useful_boosters(spec.get("boosters"), spec.get("core") or groups) if fetcher._kw_hit(b, text))
+        r += min(4 if hit_groups >= len(groups) else 1, nb)
         seeds = set(spec.get("seeds") or [])
         if p.get("doi", "").lower() in seeds:
             r += 6
@@ -554,9 +696,10 @@ def select(papers, cfg):
     y0, lo = tc["recent_from_year"], min_year(cfg)
     year = year_of
     papers = [p for p in papers if in_years(p, cfg)]
-    classic = sorted((p for p in papers if p["rel"] > 0 and max(0, lo - 1) < year(p) < y0),
+    floor = max(1e-9, rel_floor([p["rel"] for p in papers], cfg))  # v3.4.4: empty slots rather than marginal papers
+    classic = sorted((p for p in papers if p["rel"] >= floor and max(0, lo - 1) < year(p) < y0),
                      key=lambda p: -(p["rel"] + math.log10(1 + (p.get("cited_by") or 0))))  # relevance first, citations break ties
-    recent = sorted((p for p in papers if p["rel"] > 0 and year(p) >= y0), key=lambda p: -p["rel"])
+    recent = sorted((p for p in papers if p["rel"] >= floor and year(p) >= y0), key=lambda p: -p["rel"])
     return classic[:tc["n_classic"]], recent[:tc["n_recent"]]
 
 
@@ -617,7 +760,7 @@ def recall(query, cfg, store, log=print, top=25, spec=None, title=None):
     """Local-only search over the whole store (archived marks and the backfilled corpus included):
     0 API calls, 0 tokens. Writes Topic_Dives/<date>_recall_<slug>.md with curation boxes."""
     if spec:  # v3.4.2: the planned core groups / boosters / exclude terms
-        groups, limit = [list(g) for g in spec["core"]], spec.get("power_nw")
+        groups, limit = gate_groups(spec), spec.get("power_nw")  # v3.4.4: + the numeric nW / pW regex
         query = title or spec.get("title") or query
     else:
         groups, limit = parse_query(query, cfg)
@@ -693,14 +836,29 @@ def zero_token_body(classic, recent, sel, cfg):
     return "\n".join(L)
 
 
-def run(query, cfg, store, max_ieee, claude, log=print, use_claude=True, spec=None, title=None):
+def topic_key(base, topics, today, replace=None):
+    """v3.4.4: the meta['topics'] key (and report file name) of a new dive. A dive is replaced only through ✏️ Edit /
+    Re-run (`replace` = that dive's key, and the title still gives the same base slug); otherwise an existing dive with
+    the same title is kept and the new one gets '<slug>-YYYYMMDD' (then -2, -3, … on the same day)."""
+    if replace and (replace == base or replace.startswith(base + "-")):
+        return replace
+    if base not in topics:
+        return base
+    key, n = f"{base}-{today:%Y%m%d}", 2
+    while key in topics:
+        key, n = f"{base}-{today:%Y%m%d}-{n}", n + 1
+    return key
+
+
+def run(query, cfg, store, max_ieee, claude, log=print, use_claude=True, spec=None, title=None, replace=None):
     tc = cfg["topic"]
     today = date.today()
     if spec:  # v3.4.2: Short Title + planned spec (core groups gate, boosters / seeds rank, exclude terms filter)
-        groups, limit = [list(g) for g in spec["core"]], spec.get("power_nw")
+        groups, limit = gate_groups(spec), spec.get("power_nw")  # v3.4.4: + the numeric nW / pW regex
         title = clean_title(title) or spec.get("title") or clean_title(query)
         query = title or query
-        log(f"Topic: {title}\n  core groups: {[g[:4] for g in groups]}  boosters: {spec.get('boosters')}  "
+        log(f"Topic: {title}\n  core groups: {[g[:4] for g in groups]}  🔒 required: {required_of(spec, groups)}  "
+            f"boosters: {spec.get('boosters')}  "
             f"exclude: {spec.get('exclude')}  seeds: {len(spec.get('seeds') or [])}  power ceiling: {limit} nW")
     else:
         groups, limit = parse_query(query, cfg)
@@ -748,8 +906,10 @@ def run(query, cfg, store, max_ieee, claude, log=print, use_claude=True, spec=No
                 p["abstract"] = fetcher._clean(arts[0]["abstract"])
                 p["rel"] = relevance(p, groups, limit, cfg, spec)[0]
     classic, recent = select(list(found.values()), cfg)
+    fl = rel_floor([p["rel"] for p in found.values() if in_years(p, cfg)], cfg)
     log(f"  IEEE topic calls today: {store.calls_today('ieee_topic')}/{tc['ieee_topic_reserve']}; "
-        f"selected {len(classic)} classics + {len(recent)} recent")
+        f"selected {len(classic)} classics + {len(recent)} recent (relevance ≥ {fl:g})"
+        + ("; slots below the floor stay empty" if len(classic) < tc["n_classic"] or len(recent) < tc["n_recent"] else ""))
     if not classic and not recent:  # v3.4.1: no empty "0 papers" dive in meta['topics'], no empty report
         hits = group_hits(groups, cfg)
         zero = [g[0] for g, n in zip(groups, hits) if n == 0]
@@ -764,7 +924,11 @@ def run(query, cfg, store, max_ieee, claude, log=print, use_claude=True, spec=No
             row = {k: v for k, v in p.items() if k != "rel"}
             row["score"], row["hits"] = fetcher.score(p, cfg)
             store.upsert({**row, "first_seen": today.isoformat()}, "topic")
-    slug = slugify(query)
+    topics = store.meta("topics") or {}
+    slug = topic_key(slugify(query), topics, today, replace)  # v3.4.4: an older dive of the same title is kept
+    if slug != slugify(query) and slug != replace:
+        log(f"  an earlier dive “{topics[slugify(query)].get('query')}” ({topics[slugify(query)].get('date')}) is kept; "
+            f"this one is saved as {slug} (✏️ Edit / Re-run replaces a dive)")
     sel = [("classic", f"C{i}", p) for i, p in enumerate(classic, 1)] + [("recent", f"R{i}", p) for i, p in enumerate(recent, 1)]
     for _, _, p in sel:  # curation state + cached digest live in the store
         row = store.get(p["doi"]) or {}
@@ -772,13 +936,12 @@ def run(query, cfg, store, max_ieee, claude, log=print, use_claude=True, spec=No
     recalled = {p["doi"] for _, _, p in sel if p["user_mark"] == "archived"}
     if recalled:
         log(f"  ♻️ recalled from archive: {len(recalled)}")
-    topics = store.meta("topics") or {}
-    topics[slug] = {"query": query, "date": today.isoformat(), "dois": [p["doi"] for _, _, p in sel],
+    topics[slug] ={"query": query, "date": today.isoformat(), "dois": [p["doi"] for _, _, p in sel],
                     "n_classic": len(classic),  # dois = classics, then recent (dashboard 🏛️/🚀 badges)
                     "years": {"min_year": min_year(cfg), "split_year": tc["recent_from_year"]}}
     if spec:  # v3.4.2: ✏️ Edit / Re-run loads these back into STARTUP.html
         topics[slug].update(title=query, prompt=spec.get("prompt") or "",
-                            spec={k: spec.get(k) for k in ("core", "boosters", "exclude", "power_nw", "seeds")})
+                            spec={k: spec.get(k) for k in ("core", "required", "boosters", "exclude", "power_nw", "seeds")})
     store.meta("topics", topics)
 
     # Stage C — one claude call (worded for the domain preset), or the 0-token tables
@@ -821,7 +984,7 @@ def run(query, cfg, store, max_ieee, claude, log=print, use_claude=True, spec=No
          + (", PubMed" if pubmed_active(cfg) else "")
          + (f", IEEE Xplore API ({store.calls_today('ieee_topic')} topic calls today)" if use_ieee else "") + "*", "",
          *([f"**Scope:** {spec['prompt']}", ""] if spec and spec.get("prompt") else []),
-         f"**{'Core concepts (all but one)' if spec else 'Query parsed as'}:** {' AND '.join('(' + ' | '.join(t.split('::')[0][3:] if t.startswith('re:') else t for t in g[:4]) + ')' for g in groups)}"
+         f"**{'Core concepts (🔒 must match, the rest all but one)' if spec else 'Query parsed as'}:** {' AND '.join(('🔒' if i in required_of(spec, groups) else '') + '(' + ' | '.join(t.split('::')[0][3:] if t.startswith('re:') else t for t in g[:4]) + ')' for i, g in enumerate(groups))}"
          + (f" · power ≤ {limit:g} nW boosts relevance" if limit else "")
          + (f" · 🚀 boosters: {', '.join(spec['boosters'])}" if spec and spec.get("boosters") else "")
          + (f" · 🚫 excluded: {', '.join(spec['exclude'])}" if spec and spec.get("exclude") else "")

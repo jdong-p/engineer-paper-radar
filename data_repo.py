@@ -360,8 +360,8 @@ def similarity(cfg, d, store_path):
             if n and store_path and Path(store_path).exists():
                 c.execute("ATTACH DATABASE ? AS mine", (_ro_uri(store_path),))
                 v = c.execute("SELECT COUNT(*) FROM papers WHERE LOWER(COALESCE(venue,'')) IN (SELECT DISTINCT "
-                              "LOWER(venue) FROM mine.papers WHERE COALESCE(venue,'') != '' AND COALESCE(grp,'') != "
-                              "'beyond' AND status NOT IN ('external','external_ro'))").fetchone()[0]
+                              "LOWER(venue) FROM mine.papers WHERE COALESCE(venue,'') != '' AND COALESCE(grp,'') NOT IN "
+                              "('beyond','ai4ic') AND status NOT IN ('external','external_ro'))").fetchone()[0]
                 dd = c.execute("SELECT COUNT(*) FROM papers WHERE doi IN (SELECT doi FROM mine.papers)").fetchone()[0]
                 vo, do = v / n, dd / n
         except sqlite3.Error:

@@ -106,7 +106,8 @@ def pillar_counts(store, cfg, week):
 
 def pillar_replenish(store, cfg, week, per_pillar=None, log=print, fresh=True):
     """Hybrid catch-up, per pillar: pull the best backfilled `archive` papers published since
-    `catch_up.since` (score ≥ min_score; ranked by score + flagship_bonus, then newest) into this week
+    `catch_up.since` (fetcher.gate_ok: score ≥ min_score and ≥ min_topical raw keyword points, v3.4.4; ranked by
+    score + flagship_bonus, then newest) into this week
     (status candidate, `catchup` = week), as many as max(min_candidates_per_pillar − unreviewed,
     per_pillar − pulled this week). So a pillar always gets its weekly top `per_pillar` (3), and is topped
     back up to the water mark (10) whenever curation drops it below. per_pillar = --seed-pillars N.
@@ -135,7 +136,7 @@ def pillar_replenish(store, cfg, week, per_pillar=None, log=print, fresh=True):
         else:
             s, hits = p["score"] or 0, p.get("hits") or []
         k = pillar_of({**p, "hits": hits}, kwmap)
-        if s >= cfg["min_score"] and need.get(k):
+        if need.get(k) and fetcher.gate_ok(p, s, hits, cfg):  # v3.4.4: + ≥ min_topical raw keyword points
             picks[k].append((s + (cu.get("flagship_bonus", 0) if p["venue"] in flagship else 0), s, hits, p))
     store.db.commit()
     added = {}
@@ -209,6 +210,9 @@ def gather(store, cfg):
     beyond = store.where("status IN ('reported','candidate') AND grp='beyond'")
     if beyond:
         out.append(("🌍 Beyond IEEE (Nature / Science)", beyond))
+    ai = store.where("status IN ('reported','candidate') AND grp='ai4ic'")  # v3.5.0 🤖 AI4IC board (ai4ic.py)
+    if ai:
+        out.append(("🤖 AI4IC (AI for Analog & Mixed-Signal IC Design)", ai))
     for slug, t in sorted((store.meta("topics") or {}).items(), key=lambda kv: kv[1]["date"], reverse=True):
         papers = [store.get(d) for d in t["dois"]]
         out.append((f"🔎 Topic: {t['query']} ({t['date']})", [p for p in papers if p]))

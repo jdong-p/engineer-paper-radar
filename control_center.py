@@ -28,7 +28,9 @@ API (JSON):
                             in a background worker (one job at a time)
   GET  /api/check_updates[?force=1] → {"code": {...}, "repos": [...]}: is the code repo behind its GitHub main, and
                             do the primary data repo / read_repos have commits this clone lacks (v3.2.0; git ls-remote
-                            with a 4 s timeout, cached 15 min in memory and in the store's meta table)
+                            with a 4 s timeout, cached 15 min in memory and in the store's meta table); v3.5.1 adds
+                            "claude_health" (never cached): the 🟡 'AI login expired' state and queued fallback drafts
+  POST /api/check_claude  → = /api/run {"action": "check_claude"} (v3.5.1 🔄 Re-test Sign-In & Upgrade Drafts)
   POST /api/plan_keywords ← {"pillars": [{"name", "seeds"}], "anchors": [...]} → the 0-token keyword & weight plan
                             (keyword_planner.py, read only; STARTUP.html 🪄 Auto-Plan shows it in a preview)
   GET  /api/job?since=N   → {"id", "running", "action", "rc", "lines": [...], "next"}: the job's output from line N
@@ -98,6 +100,7 @@ GIT_TIMEOUT = 4        # s: one git ls-remote; a slow or offline network never h
 DEPLOYMENTS = ("local", "mesh_lan")  # 🏢 enterprise is only an easter egg in STARTUP.html
 HOST_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,99}$")
 ARXIV_KEYS = ("enabled", "share", "queries", "categories", "must_all", "exclude_any")
+AI4IC_INTS = {"board_size": (1, 30), "pool_days": (30, 1095)}  # v3.5.0
 STARTER_ONLY = {"arxiv"}  # the Minisforum radar edits pillars too (v3.3.1: all of them, P1–P4 included)
 
 
@@ -247,7 +250,17 @@ def editable(cfg):
            "claude_mode": claude_mode_cfg(cfg)}  # v3.4.0: the one Claude setting (claude.enabled is its mirror)
     if STARTER:
         out["arxiv"] = {k: ax.get(k, False if k in ("enabled", "share") else []) for k in ARXIV_KEYS}
+    out["ai4ic"] = ai4ic_cfg(cfg)  # v3.5.0 🤖 AI4IC board (v3.5.3: in the Starter Edition too)
     return out
+
+
+def ai4ic_cfg(cfg):
+    """v3.5.0: the STARTUP.html-editable part of config.json "ai4ic" (venue regexes and gate lists stay in the file)."""
+    a = cfg.get("ai4ic") or {}
+    return {"enabled": bool(a.get("enabled")), "exclude_digital": a.get("exclude_digital", True) is not False,
+            "board_size": int(a.get("board_size", 10)), "pool_days": int(a.get("pool_days", 365)),
+            "takeaway_target": str(a.get("takeaway_target") or ""),
+            "categories": list((a.get("arxiv") or {}).get("categories") or [])}
 
 
 def _texts(v, what, maxn=2000, maxlen=300, dedupe=True, allow_empty=False):
@@ -503,6 +516,31 @@ def validate(upd, cfg):
                     put(["arxiv", kk], groups)
                 else:
                     errs.append(f"arxiv.{kk}: not editable here")
+        elif k == "ai4ic":  # v3.5.0 🤖 AI4IC board (v3.5.3: in the Starter Edition too)
+            if not isinstance(v, dict):
+                errs.append("ai4ic: expected an object")
+                continue
+            for kk, vv in v.items():
+                if kk in ("enabled", "exclude_digital"):
+                    put(["ai4ic", kk], lambda vv=vv, kk=kk: _bool(vv, f"ai4ic.{kk}"))
+                elif kk in AI4IC_INTS:
+                    lo, hi = AI4IC_INTS[kk]
+                    put(["ai4ic", kk], lambda vv=vv, kk=kk, lo=lo, hi=hi: int(vv) if isinstance(vv, (int, float))
+                        and not isinstance(vv, bool) and lo <= int(vv) <= hi and int(vv) == vv
+                        else _fail(f"ai4ic.{kk}: a whole number from {lo} to {hi}"))
+                elif kk == "takeaway_target":
+                    put(["ai4ic", kk], lambda vv=vv: vv.strip() if isinstance(vv, str) and len(vv.strip()) <= 600
+                        and not re.search(r"[\0\r]", vv) else _fail("ai4ic.takeaway_target: text up to 600 characters"))
+                elif kk == "categories":
+                    def ai_cats(vv=vv):
+                        c = _texts(vv, "ai4ic.categories", maxn=20, maxlen=30)
+                        bad = [x for x in c if not ARXIV_CAT_RX.match(x)]
+                        if bad:
+                            raise ValueError(f"ai4ic.categories: not an arXiv category: {', '.join(bad[:3])}")
+                        return c
+                    put(["ai4ic", "arxiv", "categories"], ai_cats)
+                else:
+                    errs.append(f"ai4ic.{kk}: not editable here")
         elif k == "venues":  # v3.3.0: the whole list, every entry through venues.check_venue (regex guard included)
             import venues as venue_rules
             put(PATHS[k], lambda v=v: venue_rules.check_venues(v, cfg.get("venues")))
@@ -1040,6 +1078,26 @@ def claude_mode_cfg(cfg):
     return drafter.effective_mode(cfg)
 
 
+def claude_health_status(cfg):
+    """v3.5.1: the 🟡 'AI login expired' view from meta['claude_health'] (read only): state, since, queued fallback
+    drafts, mode and one boolean (CLAUDE_CODE_OAUTH_TOKEN set in the radar server's environment). No token is read."""
+    import claude_health
+    h, n = None, 0
+    sp = HERE / cfg["paths"]["store_file"]
+    if sp.exists():
+        try:
+            c = _ro(sp)
+            try:
+                r = c.execute("SELECT value FROM meta WHERE key='claude_health'").fetchone()
+                h = json.loads(r[0]) if r and r[0] else None
+                n = c.execute(claude_health.FALLBACK_SQL).fetchone()[0]
+            finally:
+                c.close()
+        except (sqlite3.Error, ValueError):
+            pass
+    return claude_health.view(h, claude_mode_cfg(cfg), n, has_claude(cfg))
+
+
 def digest_status(cfg):
     """The 🔑 Claude AI line: mode, and the last 7 days of meta['digest_ledger'] (drafts final at 0 tokens, audited
     papers, full digests, estimated tokens). Read only."""
@@ -1089,7 +1147,9 @@ def status(cfg):
                                      "keywords": n_kw, "papers": _pillar_papers(cfg)},
             "env": {"has_ieee_key": bool(os.environ.get("IEEE_API_KEY", "").strip()), "has_claude": has_claude(cfg), "claude_enabled": claude_enabled(cfg),
                     "claude_command": (cfg.get("claude") or {}).get("command") or "claude",
+                    "plan_model": str((cfg.get("claude") or {}).get("plan_model") or "sonnet"),  # v3.4.4: ✨ topic planner
                     "digests": digest_status(cfg),  # v3.4.0: 🧮 / 🔍 / 🤖 mode and the last 7 days
+                    "claude_health": claude_health_status(cfg),  # v3.5.1: 🟡 sign-in expired + fallback drafts
                     "has_git": shutil.which("git") is not None,
                     "contact_email_set": bool(EMAIL_RX.match((cfg.get("contact_email") or "").strip()))},
             "data_repo": dr,
@@ -1187,7 +1247,8 @@ ACTIONS = {"rescore_and_seed": "▶ Run & Update Dashboard", "pull_data_repo": "
            "retire_topic": "🏺 Retire Topic Dive", "unretire_topic": "↺ Restore Topic Dive", "retire_pillar": "🏺 Retire Pillar",
            "unretire_pillar": "↺ Restore Pillar", "delete_pillar": "🗑 Delete Pillar", "drop_antique_pillar": "🗑 Drop Antique Tag",
            "self_update": "⬆️ Update Radar Now", "clone_data_repo": "📦 Clone Shared Repo",
-           "apply_schedule": "⏰ Save & Apply Friday Schedule", "refine": "✨ AI Refine (one paper)"}
+           "apply_schedule": "⏰ Save & Apply Friday Schedule", "refine": "✨ AI Refine (one paper)",
+           "check_claude": "🔄 Re-test Sign-In & Upgrade Drafts"}
 TOPIC_ACTIONS = ("topic_recall", "topic_dive")
 SLUG_RX = re.compile(r"^[a-z0-9][a-z0-9-]{0,59}$")
 
@@ -1204,7 +1265,8 @@ def plan(action, cfg, opts=None):
     tsp = ([f"--topic-title={o['title']}"] if o.get("title") else []) \
         + (["--topic-spec=" + json.dumps(o["spec"], ensure_ascii=False)] if o.get("spec") else [])  # v3.4.2
     return {"topic_recall": [["--recall=" + q] + years[:1] + tsp],
-            "topic_dive": [["--topic=" + q] + years + tsp + ([] if claude_on(cfg) and not o.get("zero") else ["--no-claude"])],
+            "topic_dive": [["--topic=" + q] + years + tsp + ([f"--replace-topic={o['replace']}"] if o.get("replace") else [])  # v3.4.4
+                           + ([] if claude_on(cfg) and not o.get("zero") else ["--no-claude"])],
             "drop_topic": [["--drop-topic=" + str(o.get("slug") or "<slug>")]],
             "retire_topic": [["--retire-topic=" + str(o.get("slug") or "<slug>")]],  # v3.0.8: 🏺 Retire as Antique
             "unretire_topic": [["--unretire-topic=" + str(o.get("slug") or "<slug>")]],
@@ -1223,6 +1285,7 @@ def plan(action, cfg, opts=None):
             "sync_data_repo": [["--sync"], ["--sync-data-repo"]],
             "init_data_repo": [["--init-data-repo", str((opts or {}).get("spec") or "<owner/name>")]],
             "refine": [["--refine=" + str(o.get("doi") or "<doi>")]],  # v3.4.0: DASHBOARD.html ✨ AI Refine
+            "check_claude": [["--check-claude"]],  # v3.5.1: STARTUP.html 🔄 Re-test Sign-In & Upgrade Drafts
             "daily": [[] if claude_on(cfg) else ["--no-claude"]]}[action]
 
 
@@ -1474,7 +1537,7 @@ def _pillar_papers(cfg):
         cols = {r[1] for r in c.execute("PRAGMA table_info(papers)")}
         if not {"pillar", "retired_pillar", "digest", "hits"} <= cols:
             return out
-        q = ("SELECT pillar, retired_pillar, digest, digest_ver, hits FROM papers WHERE COALESCE(grp,'ieee') != 'beyond' "
+        q = ("SELECT pillar, retired_pillar, digest, digest_ver, hits FROM papers WHERE COALESCE(grp,'ieee') NOT IN ('beyond','ai4ic') "
              "AND retired_pillar IS NULL AND (status IN ('candidate','reported','pinned') OR COALESCE(user_mark,'normal') "
              "!= 'normal' OR COALESCE(cited,0)=1 OR COALESCE(user_note,'') != '' OR pin IS NOT NULL)")
         for pl, rp, dg, dv, hits in c.execute(q):
@@ -1550,7 +1613,7 @@ def api_get(path, query, jobs):
     if path == "/api/check_updates":  # v3.2.0: 🚀 new radar version / 🔔 shared repo update banners
         cfg = load_cfg()
         return 200, {"ok": True, **check_updates(cfg, force=(query.get("force") or [""])[0] == "1"),
-                     "pr_watch": pr_watch_status(cfg)}
+                     "pr_watch": pr_watch_status(cfg), "claude_health": claude_health_status(cfg)}  # v3.5.1: never cached
     if path == "/api/config":
         cfg = load_cfg()
         return 200, {"ok": True, "editable": editable(cfg), "status": status(cfg), "job": jobs.view(10 ** 9),
@@ -1594,7 +1657,7 @@ def api_post(path, req, jobs):
                     return 400, {"ok": False, "error": "write a scope paragraph (or a title) first"}
                 if req.get("ai"):
                     if not has_claude(cfg):
-                        return 400, {"ok": False, "error": "✨ AI Extract needs the Claude CLI (none found on this machine)"}
+                        return 400, {"ok": False, "error": "✨ AI planning needs the Claude CLI (none found on this machine): tick 0-Token Fast Mode"}
                     try:
                         spec = topic.ai_extract(prompt or str(req.get("title")), cfg, req.get("title") or "", seeds)
                     except RuntimeError as e:
@@ -1617,6 +1680,8 @@ def api_post(path, req, jobs):
             cfg, changed = _save(req)
             return 200, {"ok": True, "changed": changed, "editable": editable(cfg), "status": status(cfg),
                          "clone_needed": clone_needed(cfg)}
+        if path == "/api/check_claude":  # v3.5.1: = /api/run {"action": "check_claude"} (no other input)
+            path, req = "/api/run", {"action": "check_claude"}
         if path == "/api/run":
             action = req.get("action")
             if action not in ACTIONS:
@@ -1631,6 +1696,8 @@ def api_post(path, req, jobs):
                 url = str(req["clone_url"]).strip()
                 if not CLONE_RX.match(url):
                     return 400, {"ok": False, "error": "not a clone URL (https://… or git@…, without a user name or token)"}
+            if action == "check_claude" and not has_claude(load_cfg()):
+                return 400, {"ok": False, "error": "🔄 Re-test needs the Claude CLI (none found on this machine)"}
             if action == "refine":  # v3.4.0: ✨ AI Refine needs the Claude CLI and one DOI
                 doi = str(req.get("doi") or "").strip().lower()
                 if not DOI_RX.match(doi):
@@ -1647,6 +1714,8 @@ def api_post(path, req, jobs):
                 if req.get("spec") is not None:  # v3.4.2: the planned dive (English terms only)
                     req["spec"] = topic.clean_spec(req["spec"])
                 req["title"] = topic.clean_title(req.get("title")) or None
+                rp = str(req.get("replace") or "")  # v3.4.4: ✏️ Edit / Re-run replaces that saved dive (its key)
+                req["replace"] = rp if re.fullmatch(r"[a-z0-9][a-z0-9-]{0,99}", rp) else None
                 if req.get("title") is None and str(req.get("title_raw") or "").strip():
                     return 400, {"ok": False, "error": "the topic title must be a short English label (letters, digits, - / &)"}
                 for k, lo, hi in (("min_year", 0, 2100), ("split_year", 1950, 2100)):  # v3.2.3, this run only
@@ -1689,7 +1758,7 @@ def api_post(path, req, jobs):
                 if not isinstance(an, list) or len(an) > 10 or not all(isinstance(d, str) and DOI_RX.match(d) for d in an):
                     return 400, {"ok": False, "error": "add_pillar: anchors must be up to 10 DOIs"}
             job = jobs.start(action, {k: req.get(k) for k in ("clone_url", "clone_dir", "spec", "query", "zero", "slug",
-                                                              "min_year", "split_year", "title", "spec",
+                                                              "min_year", "split_year", "title", "spec", "replace",
                                                               "pillar", "anchors", "key")})
             return 200, {"ok": True, "changed": changed, "job": job}
     except ValueError as e:
@@ -2092,7 +2161,7 @@ def render(data):
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=5">
 <title>{NAME} — Setup &amp; Control Center</title><style>{html_renderer.CSS}{CSS}</style></head>
-<body class="ccp"><header class="bar"><h1>⚙️ Setup &amp; Control Center <span class="muted small">v3.4.2</span></h1>
+<body class="ccp"><header class="bar"><h1>⚙️ Setup &amp; Control Center <span class="muted small">v3.5.3</span></h1>
 <span id="mode" class="btn pill" title="">⏳ Connecting…</span>
 <span id="dirty" class="dirty" hidden>● unsaved changes</span>
 <button class="btn sec" onclick="theme()" title="light/dark">◐</button></header>
@@ -2145,7 +2214,7 @@ CSS = r"""
 .tplan{border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin:8px 0;background:var(--chip)}
 .tplanrow{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0}.tplabel{font-weight:600;min-width:8.5em}
 .chip.core{border-color:var(--accent)}.chip.excl{text-decoration:line-through;text-decoration-color:var(--warn)}.chip.excl .t{text-decoration:inherit}
-.chip.zero{border-color:var(--warn);color:var(--warn)}.in.w14{width:14em}
+.chip.zero{border-color:var(--warn);color:var(--warn)}.in.w14{width:14em}.chip.locked{border-width:2px;font-weight:600}
 .gid{flex:1 1 220px;min-width:0;max-width:420px;width:100%}
 .tplanrow>*{min-width:0;max-width:100%}.tplan .chip .t{white-space:normal;overflow-wrap:anywhere}
 @media (max-width:560px){.tplabel{min-width:0;flex-basis:100%}.in.w14{flex:1 1 100%;width:auto}#topicq,#ttitle,.ccp .tform .in,.ccp .tplan .in,.ccp .in.gid{font-size:16px}.gid{flex-basis:100%;max-width:none}}
@@ -2375,6 +2444,7 @@ function collect() {
   while (sh.length && !sh[sh.length - 1]) sh.pop();
   u.pillar_short = sh;
   if (STARTER) u.arxiv = S.arxiv;
+  if (S.ai4ic) u.ai4ic = S.ai4ic;  // v3.5.0 🤖 AI4IC board (v3.5.3: in the Starter Edition too)
   return u;
 }
 let baseline = '';
@@ -2471,12 +2541,35 @@ function claudeRow(env) {
     CLAUDE_MODES.map(([k, label]) => h('option', {value: k, selected: cur === k, disabled: !env.has_claude && k !== 'draft'}, label)));
   const led = d.days ? `Last 7 days: ${fmt(d.draft)} draft(s) final at 0 tokens · ${fmt(d.audit)} audited (~${fmt(d.tok_audit || 0)} tokens) · ` +
     `${fmt(d.full)} full Claude digest(s) (~${fmt(d.tok_full || 0)} tokens), estimated.` : 'No digests written in the last 7 days yet.';
-  return h('span', {}, env.has_claude ? `🟢 Ready (${env.claude_command}) ` : '⚪ CLI not installed — 0-Token Draft active ', sel,
+  const ch = env.claude_health || {}, expired = env.has_claude && ch.kind === 'auth_expired';
+  const head = !env.has_claude ? (ch.kind === 'cli_missing' ? `🟡 Claude CLI not found on PATH (${env.claude_command}) — 0-Token Draft active ` : '⚪ CLI not installed — 0-Token Draft active ')
+    : expired ? `🟡 Sign-in expired (${env.claude_command}) ` : ch.kind === 'error' ? `🟡 Last claude -p call failed (${env.claude_command}) `
+    : ch.state === 'quota_limit' ? `🟠 Usage limit reached (${env.claude_command}): retried after the reset ` : `🟢 Ready (${env.claude_command}) `;
+  return h('span', {}, head, sel, env.has_claude ? claudeHealthBox(env, expired) : null,
     h('div', {class: 'muted small', id: 'claudewhy'}, why),
     h('div', {class: 'muted small'}, led + (env.has_claude ? ' ✨ AI Refine (one paper) is in DASHBOARD.html.' : '')),
     env.has_claude ? null : h('details', {class: 'how'}, h('summary', {}, '💡 Optional: how to install the Claude CLI'), h('div', {class: 'small'},
       h('p', {}, 'Not needed: 0-Token mode already scores, seeds, builds the dashboard and the topic tables and drafts digests from the abstracts. The Claude CLI adds the 🔍 audit, 🤖 full digests, the weekly synthesis and ✨ AI Refine.'),
       cmdRow('npm install -g @anthropic-ai/claude-code'), h('p', {}, 'then run ', h('code', {}, 'claude'), ' once to sign in, and start the radar again.'))));
+}
+// v3.5.1: sign-in health under the 🔑 Claude AI row: the token boolean, the fix commands and 🔄 Re-test
+function claudeHealthBox(env, expired) {
+  const ch = env.claude_health || {};
+  const badge = h('span', {class: 'spill ' + (ch.has_oauth_token ? 'ok' : ''), title: 'Only whether the variable is set in the radar server\'s environment: the value is never read or shown. Restart the radar server after setting it.'},
+    'CLAUDE_CODE_OAUTH_TOKEN: ' + (ch.has_oauth_token ? 'set' : 'not set'));
+  const when = t => String(t || '').replace('T', ' ').slice(0, 16);
+  const line = h('div', {class: 'small' + (expired ? ' warn' : ' muted')},
+    expired || ch.kind === 'error' ? (ch.detail || '') + ' ' :
+      ch.last_ok ? `Last successful call ${when(ch.last_ok)}${ch.n_fallback ? ` · ${fmt(ch.n_fallback)} draft(s) queued for the 🤖 upgrade` : ''}. ` : 'No Claude call recorded yet. ',
+    badge, ' ', runBtn('check_claude', null, expired, '🔄 Re-test Sign-In & Upgrade Drafts', 'small'));
+  const fix = h('details', {class: 'how', open: expired}, h('summary', {}, '🔑 Fix an expired Claude sign-in'), h('div', {class: 'small'},
+    h('p', {}, 'On the radar computer, in a terminal (not over SSH: the browser sign-in needs the desktop):'),
+    cmdRow('claude auth login'),
+    h('p', {}, 'Or, for unattended runs, a long-lived token: run this, copy the token it prints, and save it in your user environment (PowerShell). Paste it yourself: it is never shown on this page.'),
+    cmdRow('claude setup-token'),
+    cmdRow('[Environment]::SetEnvironmentVariable("CLAUDE_CODE_OAUTH_TOKEN", "<paste the token here>", "User")'),
+    h('p', {}, 'Then click 🔄 Re-test Sign-In & Upgrade Drafts: the 🧮 fallback drafts are redone as full digests (≤ digests_per_day_max a day). A new environment variable reaches the radar server and the scheduled runs after their next start.')));
+  return h('div', {}, line, fix);
 }
 // v3.3.3: save a few settings right away (only these keys; other unsaved edits stay pending)
 async function saveKeys(obj, msg, undo) {
@@ -2633,7 +2726,8 @@ const RUN_TIPS = {
   init_data_repo: '--init-data-repo: create (gh) or clone your private repo into paths.data_repo_dir, write the protocol files, your clean corpus and your overlay, push main, and set data_repo.remote_url.',
   topic_recall: '--recall: search the whole local store (archived papers and the corpus included) for this topic. 0 API calls, 0 tokens; writes Topic_Dives/<date>_recall_<topic>.html.',
   topic_dive: '--topic: local store + OpenAlex (+ IEEE reserve / PubMed), 6 classics + 8 recent papers, Claude synthesis (or 0-token tables), lineage map, and the dashboard\'s 🔎 Topic Dives.',
-  drop_topic: '--drop-topic: remove a dive from 🔎 Topic Dives.'};
+  drop_topic: '--drop-topic: remove a dive from 🔎 Topic Dives.',
+  check_claude: '--check-claude: one tiny claude -p call (the audit model) to test the sign-in; if it works, the 🧮 fallback drafts are upgraded to full 🤖 digests now (≤ digests_per_day_max) and the dashboard is rebuilt.'};
 function runBtn(a, extra, primary, label, cls) {
   return h('button', {class: 'btn' + (primary ? ' primary' : '') + (cls ? ' ' + cls : ''), title: RUN_TIPS[a], 'data-run': a,
     onclick: () => run(a, extra)}, label || D.actions[a]);
@@ -2791,6 +2885,7 @@ async function poll() {
   if (r.action === 'self_update' && !r.rc) { toast('⬆️ Updated: reloading…', 3000); return setTimeout(() => location.reload(), 1500); }
   setBusy(false);
   if (['pull_data_repo', 'sync_data_repo', 'clone_data_repo', 'init_data_repo'].includes(r.action)) checkUpdates(false);
+  if (r.action === 'check_claude') { checkUpdates(false); refresh(true).then(() => { renderAdvanced(); renderStatus(); }, () => {}); }
 }
 async function refresh(quiet) {
   if (!API) return;
@@ -2853,6 +2948,7 @@ function renderThemes() {
         chips(S.negative_keywords, {placeholder: 'e.g. phased array'})),
       h('div', {}, h('h3', {}, '🌍 Beyond-IEEE themes ', h('span', {class: 'tip muted small', title: 'beyond_ieee.key1_themes: application themes of your research (e.g. wearable, implantable, 6G). Empty = the Nature/Science board stays off.'}, 'ⓘ')),
         chips(S.key1_themes, {placeholder: 'e.g. wearable'}))),
+    S.ai4ic ? ai4icCard() : null,
     h('h3', {}, 'Negative override (regex on the title) ', h('span', {class: 'tip muted small', title: 'When the title matches, a negative keyword only costs negative_penalty instead of zeroing the paper. Python regex; (?i) = case-insensitive. Empty = off.'}, 'ⓘ')),
     ta({class: 'in wide mono', value: S.negative_override, placeholder: '(?i)harvest|temperature sensor|…', oninput: e => { S.negative_override = e.target.value; changed(); }}, {single: ''}),
     h('div', {class: 'row'}, h('label', {}, 'min_score ', h('input', {class: 'in w', type: 'number', min: 0, max: 1000, step: 1, value: S.min_score,
@@ -2885,18 +2981,29 @@ let TF = (() => { try { return JSON.parse(localStorage.getItem('paper_radar_topi
 let TPLAN_T = 0, TPLAN_BUSY = false;
 function tfSave() { try { localStorage.setItem('paper_radar_topic_form', JSON.stringify(Object.assign({}, TF, {info: null}))); } catch (e) {} }
 function tfSeeds() { return (TF.seeds || '').split(/[\s,;]+/).map(cleanDoi).filter(d => /^10\.\d{4,9}\/\S+$/.test(d)); }
-async function planTopic(ai, quiet) {  // 🪄 0 tokens, or ✨ one haiku call; quiet = the live debounce
-  if (!API) { if (!quiet) alert('Planning needs the Control Center server (start Start_Radar_GUI or the radar server).'); return; }
-  if (!(TF.prompt || '').trim() && !(TF.title || '').trim()) { if (!quiet) alert('Write a scope paragraph first.'); return; }
-  if (TPLAN_BUSY) return; TPLAN_BUSY = true;
-  const st = $('#tplanstate'); if (st) st.textContent = ai ? '✨ Asking Claude (haiku)…' : '🪄 Planning…';
-  let r; try { r = await call('POST', '/api/topic_plan', {prompt: TF.prompt, title: TF.title, seeds: tfSeeds(), ai: !!ai}, ai ? 200000 : 20000); }
+// v3.4.3: ✨ AI planning is the default whenever the Claude CLI is there and 0-Token Fast Mode is off (and Claude AI is
+// not 🧮 Draft in Step 5); the 0-token splitter is the fallback (no CLI, or the box ticked) or an explicit 🪄 click.
+function useAI() { return !!((ST.env || {}).has_claude && claudeOn() && !TZERO); }
+function planModel() { return (ST.env || {}).plan_model || 'sonnet'; }
+function planKey() { return JSON.stringify([(TF.title || '').trim(), (TF.prompt || '').trim(), tfSeeds()]); }
+async function planTopic(ai, quiet) {  // 🪄 0 tokens, or ✨ one claude.plan_model call; quiet = the live debounce. → planned?
+  if (!API) { if (!quiet) alert('Planning needs the Control Center server (start Start_Radar_GUI or the radar server).'); return false; }
+  if (!(TF.prompt || '').trim() && !(TF.title || '').trim()) { if (!quiet) alert('Write a scope paragraph first.'); return false; }
+  if (TPLAN_BUSY) return false; TPLAN_BUSY = true;
+  const st = $('#tplanstate'); if (st) st.textContent = ai ? `✨ Asking Claude (${planModel()})…` : '🪄 Planning…';
+  const key = planKey();
+  let r; try { r = await call('POST', '/api/topic_plan', {prompt: TF.prompt, title: TF.title, seeds: tfSeeds(), ai: !!ai}, ai ? 320000 : 20000); }
   catch (e) { r = {ok: false, error: String(e)}; } finally { TPLAN_BUSY = false; }
-  if (!r.ok) { if (st) st.textContent = '⚠️ ' + (r.error || 'no answer'); if (!quiet) alert('Not planned: ' + (r.error || 'no answer')); return; }
-  TF.spec = r.spec; TF.info = r.info; TF.edited = false;
+  if (!r.ok) {
+    const st2 = $('#tplanstate'); if (st2) st2.textContent = '⚠️ ' + (r.error || 'no answer');
+    if (!quiet) alert('Not planned: ' + (r.error || 'no answer') + (ai ? '\n\nTick “0-Token Fast Mode” to plan and run without Claude.' : ''));
+    return false;
+  }
+  TF.spec = r.spec; TF.info = r.info; TF.edited = false; TF.planKey = key;
   if (!(TF.title || '').trim() || ai) TF.autoTitle = r.spec.title;
   tfSave(); renderTopic();
-  toast(ai ? '✨ Concepts extracted by Claude (haiku): review the chips, then run' : '🪄 Concepts planned (0 tokens)', 3500);
+  toast(ai ? `✨ Concepts extracted by Claude (${r.spec.source || planModel()}): check the 🔒 defining concept, then run` : '🪄 Concepts planned (0 tokens)', 3500);
+  return true;
 }
 async function recount() {  // after a chip edit: hits and the pool estimate for the edited spec
   if (!API || !TF.spec || !(TF.spec.core || []).length) return renderTopic();
@@ -2906,20 +3013,30 @@ async function recount() {  // after a chip edit: hits and the pool estimate for
 }
 function specOut() {
   const s = TF.spec || {};
-  return {title: (TF.title || '').trim() || s.title || '', prompt: TF.prompt || '', core: s.core || [], boosters: s.boosters || [],
+  return {title: (TF.title || '').trim() || s.title || '', prompt: TF.prompt || '', core: s.core || [],
+          required: Array.isArray(s.required) ? s.required : ((s.core || []).length ? [0] : []), boosters: s.boosters || [],
           exclude: s.exclude || [], power_nw: s.power_nw || null, seeds: tfSeeds().length ? tfSeeds() : (s.seeds || [])};
 }
-function chipRow(label, tip, items, hits, cls, onDel, onAdd, ph) {
+function chipRow(label, tip, items, hits, cls, onDel, onAdd, ph, lock) {  // lock (v3.4.3): {on: i => bool, toggle: i => …}
   const add = h('input', {class: 'in w14', placeholder: ph, 'aria-label': label,
     onkeydown: e => { if (e.key === 'Enter' && e.target.value.trim()) { e.preventDefault(); onAdd(e.target.value.trim()); } }});
   return h('div', {class: 'tplanrow'}, h('span', {class: 'tplabel', title: tip}, label),
-    h('span', {class: 'chips'}, items.map((it, i) => h('span', {class: 'chip ' + cls + (hits && hits[i] === 0 ? ' zero' : ''), title: hits && hits[i] != null ? `${fmt(hits[i])} papers in your store` + (hits[i] === 0 ? ': check the spelling' : '') : ''},
+    h('span', {class: 'chips'}, items.map((it, i) => h('span', {class: 'chip ' + cls + (hits && hits[i] === 0 ? ' zero' : '') + (lock && lock.on(i) ? ' locked' : ''), title: hits && hits[i] != null ? `${fmt(hits[i])} papers in your store` + (hits[i] === 0 ? ': check the spelling' : '') : ''},
+      lock ? h('button', {title: lock.on(i) ? '🔒 Required: every paper must match this group (click to unlock)' : '🔓 Click to make this group required (the defining concept)',
+                          'aria-pressed': lock.on(i) ? 'true' : 'false', onclick: () => lock.toggle(i)}, lock.on(i) ? '🔒' : '🔓') : null,
       h('span', {class: 't'}, Array.isArray(it) ? it.join(' | ') : it),
       hits && hits[i] != null ? h('span', {class: 'muted small'}, hits[i] === 0 ? ' ⚠️ 0' : ` ${fmt(hits[i])}`) : null,
       h('button', {title: 'Remove', onclick: () => onDel(i)}, '×'))), add));
 }
 function topicRun(a) {
   const tp0 = S.topic || {};
+  // v3.4.3: with the Claude CLI and 0-Token Fast Mode off, a dive runs on ✨ AI-planned concepts: plan first when there is
+  // no plan yet, the plan is a 0-token one, or the title / scope / seeds changed since (chips you edited are kept as they are)
+  if (API && useAI() && !TF.edited && ((TF.prompt || '').trim() || (TF.title || '').trim()) &&
+      (!TF.spec || (TF.spec.source || '0-token') === '0-token' || TF.planKey !== planKey())) {
+    planTopic(true).then(ok => { if (ok) topicRun(a); });
+    return;
+  }
   if (TF.spec && (TF.spec.core || []).length) {  // v3.4.2: the planned dive
     const spec = specOut(), title = spec.title;
     if (!title) return alert('Give the dive a short English title (① Topic Title), or plan the concepts first.');
@@ -2931,7 +3048,7 @@ function topicRun(a) {
                                   '   (the planned concepts need the Control Center server; this runs on the title only)']);
     const years = {min_year: +tp0.min_year || 0, split_year: +tp0.recent_from_year || 2023};
     if (years.min_year && years.min_year > years.split_year) return alert('The earliest year must not be after the classic / recent split year.');
-    return run(a, {query: title, title, title_raw: title, spec, zero, ...years});
+    return run(a, {query: title, title, title_raw: title, spec, zero, ...years, ...(a === 'topic_dive' && TF.replace ? {replace: TF.replace} : {})});
   }
   const q = (TF.title || TF.prompt || TQ || '').replace(/\s+/g, ' ').trim();
   if (q.length < 3) return alert('Write a title or a scope paragraph first (then 🪄 Plan Concepts).');
@@ -2947,11 +3064,12 @@ function topicRun(a) {
   run(a, {query: q, zero, ...years});
 }
 function editDive(t) {  // v3.4.2: ✏️ Edit / Re-run: the dive's title, scope, years and planned concepts back into the form
-  TF = {title: t.title || t.query, prompt: t.prompt || t.query, seeds: ((t.spec || {}).seeds || []).join(' '), spec: t.spec ? Object.assign({title: t.title || t.query}, t.spec) : null, info: null, edited: !!t.spec};
+  TF = {title: t.title || t.query, prompt: t.prompt || t.query, seeds: ((t.spec || {}).seeds || []).join(' '), spec: t.spec ? Object.assign({title: t.title || t.query}, t.spec) : null, info: null, edited: !!t.spec,
+        replace: t.slug};  // v3.4.4: running it again replaces this dive; a new title is saved as a new dive
   const tp = S.topic = S.topic || {};
   if (t.years && t.years.split_year) { tp.min_year = t.years.min_year || 0; tp.recent_from_year = t.years.split_year; changed(); }
   tfSave(); renderTopic(); openTo('#c-topic', '#ttitle');
-  if (TF.spec) recount(); else planTopic(false, true);
+  if (TF.spec) { TF.planKey = planKey(); recount(); } else if (!useAI()) planTopic(false, true);  // v3.4.3: AI plans on Run
   toast(`✏️ “${t.query}” loaded: change what you like, then run it again (same title = the dive is replaced)`, 6000);
 }
 function dropTopic(t) {
@@ -3154,22 +3272,31 @@ function renderTopic() {
   const el = $('#c-topic'); if (!el) return;
   const T = ST.topics || {dives: [], recalls: []}, noClaude = !claudeOn();
   // v3.4.2: ① title ② scope paragraph ③ seed DOIs → 🪄 / ✨ plan → editable chips
-  const live = () => { tfSave(); clearTimeout(TPLAN_T); if (!TF.edited) TPLAN_T = setTimeout(() => planTopic(false, true), 900); };
+  // v3.4.3: the 900 ms live plan is the 0-token splitter, so it only runs when ✨ AI planning is off (no CLI / 0-Token
+  // Fast Mode); with AI on, typing just marks the plan out of date and Run (or ✨ Plan) asks Claude
+  const live = () => { tfSave(); clearTimeout(TPLAN_T); if (TF.edited) return;
+    if (!useAI()) TPLAN_T = setTimeout(() => planTopic(false, true), 900);
+    else { const st = $('#tplanstate'); if (st) st.textContent = TF.spec ? `✨ scope changed: re-planned by Claude (${planModel()}) when you run` : `✨ planned by Claude (${planModel()}) when you click ✨ Plan or run`; } };
   const tin = h('input', {class: 'in wide', id: 'ttitle', value: TF.title, maxlength: 80, placeholder: TF.autoTitle ? `auto: ${TF.autoTitle}` : 'e.g. Leakage-Biased Sub-nW Sensors (2–6 English words; blank = auto)',
     oninput: e => { TF.title = e.target.value; tfSave(); }});
   const inp = ta({class: 'in wide tscope', id: 'topicq', value: TF.prompt, placeholder: 'e.g. Sub-threshold temperature or voltage sensors biased by leakage / gate-leakage current, below 100 nW, from the classic 2000s designs to today. Exclude MEMS and optical sensors. (Chinese is fine: ✨ AI Extract answers in English.)',
     oninput: e => { TF.prompt = e.target.value; TQ = TF.prompt; live(); }}, {});
   const seeds = h('input', {class: 'in wide', value: TF.seeds, placeholder: 'optional seed / classic anchor DOIs: 10.1109/JSSC.2012.1234567 …',
     oninput: e => { TF.seeds = e.target.value; live(); }});
-  const sp = TF.spec, inf = TF.info || {}, edit = () => { TF.edited = true; recount(); };
-  const ai = h('button', {class: 'btn', title: 'One small claude -p --model haiku call (≈ 150 tokens): reads the paragraph (English or Chinese) and proposes English concept groups that bridge older and current terminology',
-    disabled: !ST.env.has_claude, onclick: () => planTopic(true)}, '✨ AI Extract Concepts (Haiku)');
+  const sp = TF.spec, inf = TF.info || {}, edit = () => { TF.edited = true; recount(); }, aiOn = useAI();
+  if (sp && !Array.isArray(sp.required)) sp.required = (sp.core || []).length ? [0] : [];  // v3.4.3: an older plan locks core[0]
+  const ai = h('button', {class: 'btn' + (aiOn ? ' primary' : ''), title: `One claude -p --model ${planModel()} call: reads the paragraph (English or Chinese), puts the defining concept first (🔒 required) and proposes English concept groups that bridge older and current terminology`,
+    disabled: !ST.env.has_claude, onclick: () => planTopic(true)}, `✨ Plan Concepts (AI · ${planModel()})`);
+  const zero0 = h('button', {class: 'btn' + (aiOn ? '' : ' primary'), title: 'Local keyword splitter: 0 tokens, works offline', onclick: () => planTopic(false)}, '🪄 Plan Concepts (0-Token)');
   const planBox = h('div', {class: 'tplan'}, h('div', {class: 'row'},
-      h('button', {class: 'btn primary', onclick: () => planTopic(false)}, '🪄 Plan Concepts (0-Token)'), ai,
-      h('span', {class: 'muted small', id: 'tplanstate'}, sp ? (sp.source === 'haiku' ? '✨ planned by Claude (haiku)' : '🪄 planned locally (0 tokens)') + (TF.edited ? ' · edited' : '') : 'type a scope: it is planned as you write')),
+      ...(aiOn ? [ai, zero0] : [zero0, ai]),
+      h('span', {class: 'muted small', id: 'tplanstate'}, sp ? ((sp.source || '0-token') !== '0-token' ? `✨ planned by Claude (${sp.source})` : '🪄 planned locally (0 tokens)' + (aiOn && !TF.edited ? ` · re-planned by Claude (${planModel()}) when you run` : '')) + (TF.edited ? ' · edited' : '')
+        : aiOn ? `✨ planned by Claude (${planModel()}) when you click ✨ Plan or run` : 'type a scope: it is planned as you write')),
     sp ? [
-      chipRow('🎯 Core concepts', 'A paper must match all core groups but one; the words inside a group are synonyms (OR)', sp.core || [], inf.core_hits, 'core',
-        i => { sp.core.splice(i, 1); edit(); }, v => { if ((sp.core || []).length >= 4) return alert('At most 4 core groups: add synonyms with |'); sp.core.push(v.split('|').map(x => x.trim()).filter(Boolean)); edit(); }, 'term | synonym, Enter'),
+      chipRow('🎯 Core concepts', 'A paper must match every 🔒 group (the defining concept) and all core groups but one; the words inside a group are synonyms (OR)', sp.core || [], inf.core_hits, 'core',
+        i => { sp.core.splice(i, 1); sp.required = (sp.required || []).filter(j => j !== i).map(j => j > i ? j - 1 : j); edit(); },
+        v => { if ((sp.core || []).length >= 4) return alert('At most 4 core groups: add synonyms with |'); sp.core.push(v.split('|').map(x => x.trim()).filter(Boolean)); edit(); }, 'term | synonym, Enter',
+        {on: i => (sp.required || []).includes(i), toggle: i => { const r = sp.required || []; sp.required = r.includes(i) ? r.filter(j => j !== i) : r.concat([i]).sort((x, y) => x - y); edit(); }}),
       chipRow('🚀 Boosters', 'Soft: each one found adds to the ranking, none is required', sp.boosters || [], inf.booster_hits, 'boost',
         i => { sp.boosters.splice(i, 1); edit(); }, v => { sp.boosters.push(v); edit(); }, '+ booster, Enter'),
       chipRow('🚫 Exclude', 'A paper with one of these in its title or abstract is left out', sp.exclude || [], inf.exclude_hits, 'excl',
@@ -3179,7 +3306,7 @@ function renderTopic() {
         inf.pool ? h('span', {class: 'muted'}, ' in your store; the dive adds OpenAlex' + (ST.env.has_ieee_key ? ' and IEEE' : '')) : ''),
       sp.note ? h('div', {class: 'warn small'}, '⚠️ ' + sp.note) : null,
       (inf.core_hits || []).some(n => n === 0) ? h('div', {class: 'warn small'}, '⚠️ A core group has 0 local hits: check its spelling, or move it to the boosters.') : null] : null);
-  const zbox = h('input', {type: 'checkbox', onchange: e => { TZERO = e.target.checked; }});
+  const zbox = h('input', {type: 'checkbox', onchange: e => { TZERO = e.target.checked; renderTopic(); }});  // v3.4.3: swaps the plan buttons
   zbox.checked = TZERO || noClaude; zbox.disabled = noClaude;
   const tp = S.topic = S.topic || {min_year: 0, recent_from_year: 2023, n_classic: 6, n_recent: 8};
   const btn = (a, primary) => h('button', {class: 'btn' + (primary ? ' primary' : ''), 'data-run': a, title: RUN_TIPS[a], onclick: () => topicRun(a)},
@@ -3198,7 +3325,8 @@ function renderTopic() {
     yr('n_recent', '🚀 recent', '8', 1, 20, 'topic.n_recent: how many recent papers a dive picks (1–20)'));
   let result = null;
   if (TLAST && !JOB.running) {
-    const d = TLAST.a === 'topic_dive' ? T.dives.find(x => x.slug === TLAST.slug) : null;
+    const d = TLAST.a === 'topic_dive' ? T.dives.filter(x => x.slug === TLAST.slug || x.slug.startsWith(TLAST.slug + '-'))  // v3.4.4: '<slug>-YYYYMMDD'
+      .sort((x, y) => String(y.date).localeCompare(String(x.date)))[0] : null;
     const rc = TLAST.a === 'topic_recall' ? T.recalls.find(x => x.name.endsWith('_recall_' + TLAST.slug)) : null;
     const href = d ? d.href : rc ? rc.href : '';
     result = h('div', {class: 'row topicres'}, h('span', {class: 'small'}, `Latest: “${TLAST.q}”`),
@@ -3230,8 +3358,8 @@ function renderTopic() {
     howBox('⚡ Recall searches your whole local store (archived papers and the corpus included): 0 API calls, 0 tokens. ' +
       '🔎 Deep-Dive adds OpenAlex' + (ST.env.has_ieee_key ? ', the IEEE topic reserve' : '') + ` (and PubMed for BioMed), picks ${tp.n_classic} 🏛️ classics + ${tp.n_recent} 🚀 recent papers, ` +
       'writes Topic_Dives/<date>_<title>.html with a lineage map and adds the dive to the dashboard\'s 🔎 Topic Dives. ' +
-      'Only the 🎯 core groups gate a paper (all but one must match, so terse classic abstracts still count); 🚀 boosters and 🌱 seed DOIs only rank; 🚫 excludes filter out. ' +
-      '🪄 Plan Concepts works offline at 0 tokens; ✨ AI Extract reads any language (one haiku call) and always answers in English.'),
+      'Only the 🎯 core groups gate a paper: every 🔒 group (the defining concept, first by default) must match, and all groups but one, so terse classic abstracts still count; 🚀 boosters and 🌱 seed DOIs only rank; 🚫 excludes filter out. ' +
+      `With the Claude CLI, ✨ Plan Concepts (one ${planModel()} call, any language, answers in English) is the default and runs on 🔎 Run if you have not planned; 🪄 0-Token planning is used when 0-Token Fast Mode is ticked or there is no CLI.`),
     result,
     h('h3', {}, `Existing Topic Dives (${T.dives.length})`), offline, dives,
     T.recalls.length ? h('p', {class: 'small'}, 'Recent recalls: ', T.recalls.map(r => h('a', {href: r.href, target: '_blank', class: 'tag'}, r.name.replace(/^\d{4}-\d\d-\d\d_recall_/, '')))) : null);
@@ -3411,6 +3539,24 @@ function renderRepoStats() {
   el.textContent = S.data_repo.share_curation
     ? `You share: ✅ ${fmt(s.selected)} Selected · ⭐ ${fmt(s.cited)} Cited · 🏷️ ${S.data_repo.share_tags === false ? 'nothing (tag sharing off)' : (S.data_repo.share_notes ? fmt(s.notes) + ' Tech notes' : 'notes kept private')} (in peers/${ST.data_repo.me || 'you'}.json)`
     : 'You share no curation: only the clean corpus (papers, abstracts, digests) goes to the repo.';
+}
+// v3.5.0: 🤖 AI4IC board settings (config.json "ai4ic"; gate lists and venue regexes stay in the file)
+function ai4icCard() {
+  const a = S.ai4ic;
+  const num = (key, lo, hi, label, tip) => h('label', {title: tip}, label + ' ', h('input', {class: 'in w', type: 'number', min: lo, max: hi, step: 1, value: a[key],
+    oninput: e => { a[key] = Number(e.target.value); changed(); }}));
+  return h('div', {id: 'ai4ic'},
+    h('h3', {}, '🤖 AI4IC board ', h('span', {class: 'tip muted small', title: 'A rolling side board next to your pillars and 🌍 Beyond IEEE: AI / LLM methods for analog & mixed-signal IC design, from arXiv (cs.AR, eess.SP, eess.SY, cs.AI, cs.LG), TCAD / DAC / ICCAD / DATE / ICLAD / ISEDA / MLCAD / NeurIPS / ICLR / ICML (OpenAlex) and your own off-pillar IEEE papers. Never a pillar: pillar scoring is untouched. 0 IEEE API calls; one Sonnet call digests the board.'}, 'ⓘ')),
+    h('div', {class: 'row'}, toggle(a, 'enabled', 'enabled', 'Run the AI4IC sources on the daily run and show the board in DASHBOARD Tier 2 and the weekly report'),
+      toggle(a, 'exclude_digital', 'exclude digital-only work', 'Drop RTL / Verilog / logic synthesis / SAT / SRAM / CIM / accelerator papers unless an analog, transistor, SPICE, schematic or custom-layout cue is present'),
+      num('board_size', 1, 30, 'board size', 'ai4ic.board_size: undocumented papers on the board at once (✅ / ⭐ / 🗄️ frees a slot)'),
+      num('pool_days', 30, 1095, 'pool days', 'ai4ic.pool_days: how far back the weekly pool search reaches')),
+    h('div', {class: 'small muted'}, '💡 Takeaway target (what the “System & Workflow Takeaway” bullet is written for; empty = a generic analog-designer workflow)'),
+    ta({class: 'in wide', value: a.takeaway_target, placeholder: 'e.g. my ultra-low-power analog design flow (Cadence Virtuoso + Spectre)…',
+      oninput: e => { a.takeaway_target = e.target.value; changed(); }}, {single: ''}),
+    h('div', {class: 'small muted'}, 'arXiv categories'),
+    chips(a.categories, {placeholder: 'e.g. cs.AR', check: v => /^[a-z-]+(\.[A-Za-z-]+)?$/.test(v) ? null : 'An arXiv category looks like cs.AR or eess.SP'}),
+    h('p', {class: 'small muted'}, '🔒 Unselected, uncited arXiv / non-IEEE AI4IC papers never enter the share database or peers/<peer_id>.json; ✅ / ⭐ ones travel (arXiv as @misc BibTeX).'));
 }
 function linesList(arr) { return h('textarea', {class: 'in auto-grow', rows: 2, oninput: e => { arr.splice(0, arr.length, ...e.target.value.split('\n').map(x => x.trim()).filter(Boolean)); changed(); }}, arr.join('\n')); }
 // v3.0.4: read_repos chips are plain specs; S.data_repo.read_opts[spec] = {merge_corpus, force_merge}
@@ -3853,6 +3999,13 @@ function renderUpdates() {
     out.push(h('div', {class: 'updb'}, h('b', {}, '📦 This copy came from a ZIP and cannot see new versions'),
       runBtn('self_update', null, true, '⬆️ Update Radar Now (turn it into a git clone)'),
       h('span', {class: 'muted small'}, 'config.json, your paper store and output/ are kept as they are')));
+  const ch = UPD.claude_health;
+  if (ch && ch.alert)  // v3.5.1/v3.5.2: CLI missing, sign-in expired or a failed call → 0-token drafts meanwhile
+    out.push(h('div', {class: 'updb repo'}, h('b', {}, '🟡 ' + (ch.detail || 'Claude AI needs attention').replace(/^⚠️ /, '')),
+      h('span', {}, ch.kind === 'cli_missing' ? 'Hybrid / Full need the claude CLI on the radar computer\'s PATH (reinstall: npm install -g @anthropic-ai/claude-code, then restart the radar server)'
+        : 'new papers get 🧮 0-token drafts until Claude works again; they are upgraded automatically'),
+      ch.kind === 'cli_missing' ? null : runBtn('check_claude', null, true, '🔄 Re-test Sign-In & Upgrade Drafts'),
+      h('a', {class: 'btn', href: '#c-advanced', onclick: e => { e.preventDefault(); openTo('#c-advanced'); }}, '🔑 How to fix (Step 5)')));
   if ((UPD.pr_watch || []).length)  // v3.2.2: pr_watcher.py's state (Minisforum radar only)
     out.push(h('div', {class: 'updb repo'}, h('b', {}, '🔀 Pull requests waiting for you'),
       UPD.pr_watch.map(p => h('a', {class: 'btn pill', href: p.url, target: '_blank', rel: 'noopener'}, `PR #${p.number} · ${PR_WORD[p.status] || p.status}`)),
@@ -3903,6 +4056,7 @@ async function save() {
   const raw = clone(D.raw);
   for (const [k, v] of Object.entries(u)) {
     if (k === 'data_repo' || k === 'arxiv' || k === 'schedule' || k === 'topic') for (const [kk, vv] of Object.entries(v || {})) setPath(raw, [k, kk], vv);
+    else if (k === 'ai4ic') for (const [kk, vv] of Object.entries(v || {})) setPath(raw, kk === 'categories' ? ['ai4ic', 'arxiv', 'categories'] : ['ai4ic', kk], vv);
     else setPath(raw, D.paths[k], k === 'positive_keywords' ? Object.fromEntries(v) : v);
   }
   for (const [path, v] of PRESET_PENDING || []) if (path.join('.') !== 'domain_preset') setPath(raw, path, v);

@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS peer_curation (peer_id TEXT, doi TEXT, pillar TEXT, s
 """
 JSON_COLS = {"authors", "index_terms", "hits", "refs", "keyrefs", "related", "lineage"}
 # columns added after v2; created in place on older stores
-MIGRATIONS = {"grp": "TEXT DEFAULT 'ieee'",      # 'ieee' or 'beyond' (Nature/Science portfolio)
+MIGRATIONS = {"grp": "TEXT DEFAULT 'ieee'",      # 'ieee', 'beyond' (Nature/Science portfolio) or 'ai4ic' (v3.5.0)
               "lineage": "TEXT",                  # [{type, doi, venue, year, title, signal}]
               "lineage_checked": "TEXT",          # date of the last lineage search
               "user_mark": "TEXT DEFAULT 'normal'",  # stage: 'normal' | 'selected' | 'archived' (curation.py)
@@ -286,9 +286,12 @@ PERSONAL_RESET = ("status='archive', week=NULL, catchup=NULL, user_mark='normal'
                   "user_note=NULL, pin=NULL, pillar=NULL, retired_pillar=NULL, score=0, hits=NULL")
 PILLAR_LINE = re.compile(r"^\s*-\s*\*\*Pillar:\*\*.*\n?", re.M)  # a digest's pillar names this radar's pillars
 FORBIDDEN = re.compile(r"(?i)[A-Z]:\\Users\\|/Users/[^/\s]+/|/home/[^/\s]+/|radar_token")  # local user paths, the sync token file
-# this radar's own arXiv preprints that the user has not selected or cited (left out of what it shares)
-ARXIV_PRIVATE = ("doi LIKE '10.48550/arxiv.%' AND status != 'external' AND COALESCE(user_mark,'normal') != 'selected' "
+# this radar's own arXiv preprints and (v3.5.3) non-IEEE 🤖 AI4IC papers (NeurIPS, DAC …) that the user has not
+# selected or cited (left out of what it shares)
+SHARE_PRIVATE = ("(doi LIKE '10.48550/arxiv.%' OR (COALESCE(grp,'ieee')='ai4ic' AND doi NOT LIKE '10.1109/%')) "
+                 "AND status NOT IN ('external','external_ro') AND COALESCE(user_mark,'normal') != 'selected' "
                  "AND COALESCE(cited,0)=0")
+ARXIV_PRIVATE = SHARE_PRIVATE  # the v3.3 name
 # objective fields a merge may fill in when empty here (never curation, scores or this radar's weekly state)
 OBJECTIVE = ("title", "authors", "venue", "venue_name", "published", "abstract", "source", "article_number",
              "index_terms", "refs", "oa_id", "keyrefs", "related", "lineage", "grp")
@@ -319,17 +322,18 @@ def export_clean_share_db(src_db_path, dst_db_path, include_curation=False, secr
     no personal column set, no Pillar line, empty meta, and no FORBIDDEN string or any of `secrets` (e.g. the
     sync token) in any text. include_curation=True keeps marks, notes, pillars, scores and meta (for a
     collaborator who should see them); the text check still runs. skip_arxiv=True leaves out this radar's own
-    arXiv preprints unless selected or cited (arxiv_source.share_skip), but never one whose DOI the existing dst
-    already has (a peer's shared preprint, adopted or found here too), so the export never shrinks below it.
+    SHARE_PRIVATE rows (arXiv preprints and non-IEEE 🤖 AI4IC papers) unless selected or cited
+    (arxiv_source.share_skip), but never one whose DOI the existing dst already has (a peer's shared paper,
+    adopted or found here too), so the export never shrinks below it. 'ai4ic' rows travel as grp 'ieee'.
     Returns {papers, digests, abstracts, bytes}."""
     dst = Path(dst_db_path)
     tmp = dst.with_name(dst.name + ".tmp")
     tmp.unlink(missing_ok=True)
-    shared = []  # arXiv DOIs the existing share file already has: kept by skip_arxiv
+    shared = []  # DOIs the existing share file already has: kept by skip_arxiv
     if skip_arxiv and dst.exists():
         old = sqlite3.connect(f"file:{dst.as_posix()}?mode=ro", uri=True)
         try:
-            shared = [(r[0],) for r in old.execute("SELECT doi FROM papers WHERE doi LIKE '10.48550/arxiv.%'")]
+            shared = [(r[0],) for r in old.execute("SELECT doi FROM papers")]
         except sqlite3.Error:
             pass
         finally:
@@ -356,7 +360,9 @@ def export_clean_share_db(src_db_path, dst_db_path, include_curation=False, secr
         if skip_arxiv:
             db.execute("CREATE TEMP TABLE shared (doi TEXT PRIMARY KEY)")
             db.executemany("INSERT OR IGNORE INTO shared VALUES (?)", shared)
-            db.execute(f"DELETE FROM papers WHERE {ARXIV_PRIVATE} AND doi NOT IN (SELECT doi FROM shared)")
+            db.execute(f"DELETE FROM papers WHERE {SHARE_PRIVATE} AND doi NOT IN (SELECT doi FROM shared)")
+            db.execute("DROP TABLE shared")
+        db.execute("UPDATE papers SET grp='ieee' WHERE grp='ai4ic'")  # a board of this radar, not of the collaborator's
         if not include_curation:
             db.execute(f"UPDATE papers SET {PERSONAL_RESET}")
             for doi, d in db.execute("SELECT doi, digest FROM papers WHERE digest LIKE '%**Pillar:**%'").fetchall():
@@ -492,11 +498,14 @@ def peer_overlay(store, peer_id, pillars, pillar_of, share_notes=True, skip_arxi
     repo): its pillar names, and per DOI with any curation (a mark, ⭐, a note, a chosen pillar or a score > 0)
     the pillar (`pillar_of(row)`, the same rule the dashboard uses), score, stage, ⭐, Si call, note and status.
     Defaults are left out to keep the file small. share_notes=False keeps the 🏷️ notes private.
-    skip_arxiv=True leaves out arXiv preprints the user has not selected or cited."""
+    skip_arxiv=True leaves out SHARE_PRIVATE rows (arXiv / non-IEEE AI4IC papers not selected or cited). An
+    AI4IC paper travels only with real curation (its board score isn't any), whatever skip_arxiv says."""
     rows = {}
-    for p in store.where(f"({OVERLAY_SQL}) AND NOT ({ARXIV_PRIVATE})" if skip_arxiv else OVERLAY_SQL):
+    sql = (f"({OVERLAY_SQL}) AND NOT (COALESCE(grp,'ieee')='ai4ic' AND COALESCE(user_mark,'normal')='normal' "
+           "AND COALESCE(cited,0)=0 AND COALESCE(user_note,'')='')")
+    for p in store.where(f"{sql} AND NOT ({SHARE_PRIVATE})" if skip_arxiv else sql):
         r = {"status": p.get("status")}
-        k = 0 if p.get("grp") == "beyond" else pillar_of(p)
+        k = 0 if p.get("grp") in ("beyond", "ai4ic") else pillar_of(p)
         if k:
             r["pillar"] = k
         if p.get("score"):
@@ -513,6 +522,8 @@ def peer_overlay(store, peer_id, pillars, pillar_of, share_notes=True, skip_arxi
             r["retired_pillar"] = p["retired_pillar"]
         if p.get("grp") == "beyond":
             r["beyond"] = 1
+        if p.get("grp") == "ai4ic":
+            r["ai4ic"] = 1
         rows[p["doi"]] = r
     out = {"format": 1, "peer_id": peer_id, "pillars": list(pillars), "custom_tags": [], "rows": rows}
     if domain_preset:  # v3.0.3: the peer page shows that radar's evidence badges (🧬 Wet-Lab … for a bio_med radar)

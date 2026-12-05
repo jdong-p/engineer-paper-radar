@@ -52,7 +52,9 @@ from env_guard import ensure_minisforum_env
 ensure_minisforum_env()
 
 import arxiv_source
+import ai4ic
 import catalog
+import claude_health
 import curation
 import data_repo
 import drafter
@@ -139,6 +141,27 @@ Papers (JSON):
 {papers}
 """
 
+AI4IC_VER = "ai4ic-v1"
+AI4IC_PROMPT = """You are a senior analog/mixed-signal IC designer who also follows AI for IC design (LLM agents,
+RL / Bayesian sizing, GNN layout, generative topology synthesis). Write in English. Use ONLY each paper's title
+and abstract; never invent numbers, model names or claims ("not stated" when missing).
+
+Output exactly this for every paper, in the given order, and nothing else (no preamble):
+
+=== <doi> ===
+- **Design task:** which circuit(s) / block(s) and which step of the flow (topology, sizing, layout, netlist /
+  schematic generation, verification …), and the headline result
+- **AI method & model scale:** the method (LLM / agent / RL / BO / GNN / diffusion …), the model(s) and their size
+  if stated (e.g. GPT-4o, a fine-tuned 7B model), training data or prompting, and the simulator in the loop
+- **Validation & open-source status:** simulator and PDK / process node, silicon or simulation only, benchmarks and
+  baselines (Pass@k, FoM, runtime, success rate), and whether code / weights / dataset are released
+- **💡 System & Workflow Takeaway:** concretely, for <<TARGET>>: what could be reused, what it would take to trust
+  it (failure modes, PVT / layout effects, spec coverage), and one thing to try
+
+Papers (JSON):
+{papers}
+"""
+
 SYNTH_PROMPT = """You are a senior analog/mixed-signal IC designer. Below are this week's selected papers
 (title, venue, digest, citation relations, keyword hits). The reader's research pillars are
 """ + PILLARS + """. Write the week's synthesis in English, max ~550 words, Markdown, starting directly
@@ -174,17 +197,36 @@ def claude_available(cfg):
     return shutil.which(cfg["claude"]["command"]) is not None
 
 
+# v3.5.1: the store that claude() writes meta['claude_health'] to (set in main), and whether this run saw an
+# expired sign-in (the weekly report then carries the ⚠️ fallback note)
+HEALTH = {"store": None, "expired_this_run": False}
+
+
 def claude(prompt, cfg, model=None):
-    """One `claude -p` call (no tools, no MCP). model: e.g. 'haiku' for the 🔍 audit (claude.audit_model)."""
+    """One `claude -p` call (no tools, no MCP). model: e.g. 'haiku' for the 🔍 audit (claude.audit_model).
+    v3.5.1: every call records claude_health (ok / auth_expired / quota_limit / error); stderr is never stored."""
     cc = cfg["claude"]
     prompt = presets.adapt_prompt(prompt.replace(PILLARS, pillars_text(cfg)), cfg)  # ic_ece: unchanged
     cmd = [cc["command"], "-p", "--output-format", "text", "--tools", "", "--strict-mcp-config"]
     if model or cc.get("model"):
         cmd += ["--model", model or cc["model"]]
-    r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                       timeout=cc["timeout_s"], cwd=HERE, shell=(sys.platform == "win32"))
+    try:
+        r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=cc["timeout_s"], cwd=HERE, shell=(sys.platform == "win32"))
+    except Exception:
+        claude_health.record(HEALTH["store"], "error")
+        raise
     if r.returncode != 0 or not r.stdout.strip():
-        raise RuntimeError(f"claude -p failed (exit {r.returncode}): {(r.stderr or r.stdout)[-400:]}")
+        msg = (r.stderr or "") + "\n" + (r.stdout or "")
+        state, kw = claude_health.classify(msg)
+        claude_health.record(HEALTH["store"], state, kw)
+        if state == "auth_expired":
+            HEALTH["expired_this_run"] = True
+        why = {"auth_expired": " [Claude sign-in expired: run `claude auth login` or `claude setup-token`]",
+               "quota_limit": " [usage limit: retried after the reset]"}.get(state, "")
+        raise RuntimeError(f"claude -p failed (exit {r.returncode}){why}: "
+                           f"{claude_health.redact((r.stderr or r.stdout).strip())[-400:]}")
+    claude_health.record(HEALTH["store"], "ok")
     return r.stdout.strip()
 
 
@@ -344,18 +386,94 @@ def digest_new(store, cfg, week, today, log, mode="full"):
     n = 0
     if mode == "full":
         todo = ready[:cfg["digests_per_day_max"]]
-        n = _run_digests(todo, DIGEST_PROMPT, prompt_ver(cfg), _digest_payload, store, cfg, log, "IEEE papers")
-        done = {p["doi"] for p in todo}
+        try:
+            n = _run_digests(todo, DIGEST_PROMPT, prompt_ver(cfg), _digest_payload, store, cfg, log, "IEEE papers")
+            done = {p["doi"] for p in todo}
+        except Exception as e:  # v3.4.4: a failed call (e.g. an expired sign-in) leaves 🧮 drafts, retried next run
+            log(f"  claude -p failed ({str(e)[:300]}): 🧮 0-token drafts meanwhile, the 🤖 digests are retried next run")
+            n, done = 0, set()
+            failed = {p["doi"] for p in todo}
+        else:
+            failed = set()
         rest = [p for p in cands if p["doi"] not in done and not p.get("digest")]
         digest_papers(rest, store, cfg, log, "draft")  # no blank card while a paper waits for its turn
+        mark_fallback(store, failed)
+        n += upgrade_backlog(store, cfg, log)
     else:
         hl = highlights(store, cfg, week) if mode == "hybrid" else frozenset()
         waiting = [p for p in cands if p not in ready]
         digest_papers(waiting, store, cfg, lambda m: None, "draft")  # title-only drafts, routed once the abstract comes
         n = digest_papers(ready, store, cfg, log, mode, hl)
-    n += digest_beyond(store, cfg, log, mode)
+    try:
+        n += digest_beyond(store, cfg, log, mode)
+    except Exception as e:  # v3.4.4: never skip the backfill below because the Beyond call failed
+        log(f"  Beyond digests failed ({str(e)[:300]}): retried next run")
+    n += digest_ai4ic(store, cfg, log, mode)
     draft_backfill(store, cfg, log)
     return n
+
+
+def mark_fallback(store, dois):
+    """v3.5.1: 🧮 drafts written because `claude -p` failed get digest_src 'draft-fallback' (audited ones keep theirs),
+    so the 🟡 alert can count them and upgrade_backlog() redoes them first once the sign-in works again."""
+    for doi in dois:
+        p = store.get(doi)
+        if p and p.get("digest") and p.get("digest_src") in (None, "", "draft", "draft-queued"):
+            store.update(doi, {"digest_src": "draft-fallback"})
+
+
+def full_today(store):
+    """🤖 full digests already written today (meta['digest_ledger'])."""
+    return ((store.meta("digest_ledger") or {}).get(date.today().isoformat()) or {}).get("full", 0)
+
+
+BACKLOG_SQL = ("grp='ieee' AND digest_src IN ('draft-fallback','draft-queued') AND COALESCE(user_mark,'normal')!='archived' "
+               "AND (status IN ('candidate','reported','pinned') OR user_mark='selected' OR COALESCE(cited,0)=1)")
+
+
+def upgrade_backlog(store, cfg, log, force=False):
+    """v3.5.1 auto-backfill: when the sign-in works (claude_health 'ok' or never checked), redo the 🧮 'draft-fallback'
+    papers and the stuck 'draft-queued' ones as full 🤖 digests: ⭐ cited, ✅ selected, candidates, then by score, within
+    what is left of digests_per_day_max today. Full mode only (Hybrid keeps its audit queue). force: the 🔄 Re-test
+    button, right after its own successful probe."""
+    if drafter.effective_mode(cfg) != "full":
+        return 0
+    state = (store.meta("claude_health") or {}).get("state")
+    if not force and state not in (None, "ok"):
+        return 0
+    left = cfg["digests_per_day_max"] - full_today(store)
+    rows = store.where(BACKLOG_SQL)
+    if left <= 0 or not rows:
+        if rows:
+            log(f"🔁 {len(rows)} fallback draft(s) wait: today's digests_per_day_max ({cfg['digests_per_day_max']}) is used up")
+        return 0
+    rows.sort(key=lambda p: (not p.get("cited"), p.get("user_mark") != "selected", p["status"] != "candidate",
+                             p.get("digest_src") != "draft-fallback", -(p["score"] or 0)))
+    todo = rows[:left]
+    log(f"🔁 Upgrading {len(todo)} of {len(rows)} fallback draft(s) to 🤖 full digests")
+    try:
+        return _run_digests(todo, DIGEST_PROMPT, prompt_ver(cfg), _digest_payload, store, cfg, log, "fallback drafts")
+    except Exception as e:
+        log(f"  upgrade failed ({str(e)[:300]}): the drafts stay, retried next run")
+        return 0
+
+
+def check_claude(store, cfg, log=print):
+    """v3.5.1 `--check-claude` (STARTUP.html 🔄 Re-test Sign-In & Upgrade Drafts): one tiny probe with the audit model;
+    on success upgrade the fallback backlog now. Prints only the state and a boolean, never a token."""
+    log(f"CLAUDE_CODE_OAUTH_TOKEN: {'set' if claude_health.has_oauth_token() else 'not set'} (in this process)")
+    try:
+        claude("Reply with the single word OK.", cfg, model=drafter.settings(cfg)["audit_model"])
+    except Exception as e:
+        h = store.meta("claude_health") or {}
+        log(f"❌ Claude check failed: {h.get('state', 'error')} ({str(e)[:300]})")
+        if h.get("state") == "auth_expired":
+            log("   Fix: run `claude auth login` (or `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN), then Re-test")
+        return 1
+    log("✅ Claude sign-in works")
+    n = upgrade_backlog(store, cfg, log, force=True)
+    log(f"🔁 {n} draft(s) upgraded · {store.db.execute(claude_health.FALLBACK_SQL).fetchone()[0]} still queued")
+    return 0
 
 
 def draft_backfill(store, cfg, log):
@@ -388,6 +506,39 @@ def digest_beyond(store, cfg, log, mode="full"):
     return _run_digests(todo, BEYOND_PROMPT, prompt_ver(cfg, BEYOND_VER), _beyond_payload, store, cfg, log, "Beyond-IEEE papers")
 
 
+def ai4ic_prompt(cfg):
+    """AI4IC_PROMPT with config.json ai4ic.takeaway_target (or the generic fallback in ai4ic.takeaway_target)."""
+    return AI4IC_PROMPT.replace("<<TARGET>>", ai4ic.takeaway_target(cfg).replace("{", "{{").replace("}", "}}"))
+
+
+def digest_ai4ic(store, cfg, log, mode="full"):
+    """v3.5.0: every paper on the 🤖 AI4IC board without an ai4ic-v1 digest (≤ board_size, one Sonnet call). Draft
+    mode, or a failed call (expired sign-in, quota), leaves 🧮 0-token drafts; the Claude digest is retried next run."""
+    if not ai4ic.enabled(cfg):
+        return 0
+    todo = [p for p in store.where("grp='ai4ic' AND status IN ('candidate','reported') AND "
+                                   "COALESCE(user_mark,'normal')='normal' AND COALESCE(cited,0)=0")
+            if p.get("digest_ver") != AI4IC_VER]
+    drafts = [p for p in todo if not p.get("digest")]
+    for p in drafts:  # never a blank card: a draft first, replaced by the Claude digest when it comes
+        store.update(p["doi"], {"digest": drafter.draft_ai4ic(p, cfg), "digest_ver": drafter.DRAFT_VER,
+                                "digest_src": "draft", "draft_conf": None})
+    if mode == "draft":
+        return len(drafts)
+    try:
+        return _run_digests(todo, ai4ic_prompt(cfg), AI4IC_VER, _ai4ic_payload, store, cfg, log, "AI4IC papers")
+    except Exception as e:
+        log(f"  AI4IC digests failed ({str(e)[:300]}): 🧮 drafts meanwhile, retried next run")
+        mark_fallback(store, [p["doi"] for p in todo])
+        return len(drafts)
+
+
+def _ai4ic_payload(p):
+    return {"doi": p["doi"], "title": p["title"], "venue": p.get("venue_name") or p["venue"],
+            "rigour_hints": [h.split(":", 1)[1] for h in p.get("hits") or [] if h.startswith("rigour:")],
+            "abstract": p.get("abstract") or "(no abstract available — title only)"}
+
+
 def _beyond_payload(p):
     return {"doi": p["doi"], "title": p["title"], "venue": p["venue_name"],
             "abstract": p.get("abstract") or "(no abstract available — title only)"}
@@ -401,6 +552,8 @@ def refine(store, cfg, needle, log=print):
         return 1
     if p.get("grp") == "beyond":
         n = _run_digests([p], BEYOND_PROMPT, prompt_ver(cfg, BEYOND_VER), _beyond_payload, store, cfg, log, "Beyond-IEEE paper", "refine")
+    elif p.get("grp") == "ai4ic":
+        n = _run_digests([p], ai4ic_prompt(cfg), AI4IC_VER, _ai4ic_payload, store, cfg, log, "AI4IC paper", "refine")
     else:
         n = _run_digests([p], DIGEST_PROMPT, prompt_ver(cfg), _digest_payload, store, cfg, log, "paper (✨ AI Refine)", "refine")
     log(f"✨ AI Refine: {'done' if n else 'no digest in the answer (try again)'}: {p['title'][:90]}")
@@ -569,10 +722,14 @@ def _paper_block(head, p, today, notes):
     return L
 
 
-def render(week, friday, today, vpn, papers, also, catch, beyond, notes, edges, synth, final, store, cfg, run):
+def render(week, friday, today, vpn, papers, also, catch, beyond, notes, edges, synth, final, store, cfg, run, ai=()):
     L = [f"# Engineer Paper Radar — Week {week} (ends Fri {friday:%d %b %Y})", ""]
     L.append(f"> ✅ **Final** — {today:%a %d %b %Y}" if final else
              f"> 🟡 **In progress** — updated {datetime.now():%a %d %b %Y %H:%M}; final report on Friday {friday:%d %b}.")
+    if auth_note(store, cfg):  # v3.5.1
+        L += ["", "> ⚠️ **[Claude AI Sign-In Expired — 0-Token Draft Fallback Active]** This run's `claude -p` calls "
+              "were refused, so new papers carry 🧮 drafts. Run `claude auth login` on the radar computer (or STARTUP.html "
+              "→ Step 5 → 🔄 Re-test Sign-In & Upgrade Drafts): the drafts are upgraded to full digests automatically."]
     if vpn["connected"] is False:  # None = not checked (default daily run)
         L += ["", "> ⚠️ **[VPN Disconnected - Abstract-Only Mode]** Reconnect your campus VPN on this computer. "
               "Today's top papers were queued in `pending_pdf_queue.json`."]
@@ -587,7 +744,8 @@ def render(week, friday, today, vpn, papers, also, catch, beyond, notes, edges, 
     if synth:
         L += ["## Week synthesis", "", synth, ""]
     if not papers and not catch:
-        return "\n".join(L + ["_No matching papers yet this week._", ""])
+        return "\n".join(L + ["_No matching papers yet this week._", ""] + render_beyond(beyond, today)
+                         + render_ai4ic(ai, today) + [""])
 
     def table(rows, numbered, added_col):
         out = [f"| {numbered} | Score | {presets.badge(cfg)['column']} | Venue | Title | Cited by | {added_col} | Hits |",
@@ -624,7 +782,41 @@ def render(week, friday, today, vpn, papers, also, catch, beyond, notes, edges, 
         for i, p in enumerate(catch, 1):
             L += _paper_block(f"C{i}", p, today, notes)
     L += render_beyond(beyond, today)
+    L += render_ai4ic(ai, today)
     return "\n".join(L + [""])
+
+
+def auth_note(store, cfg):
+    """v3.5.1: the weekly ⚠️ note: this run hit an expired sign-in (or it is still expired) and Claude is in use."""
+    if drafter.effective_mode(cfg) == "draft":
+        return False
+    return HEALTH["expired_this_run"] or (store.meta("claude_health") or {}).get("state") == "auth_expired"
+
+
+def render_ai4ic(board, today):
+    """v3.5.0: this week's 🤖 AI4IC board arrivals (AI / LLM methods for analog & mixed-signal IC design)."""
+    if not board:
+        return []
+    L = ["", "## 🤖 AI4IC: AI for Analog & Mixed-Signal IC Design (arXiv / TCAD / DAC / ICCAD / DATE / NeurIPS …)", "",
+         "_A rolling side board, not a pillar: passed the AI4IC gate (AI method + IC-design task, digital-only work "
+         "excluded), ranked by rigour (SPICE, PDK, silicon, open code, benchmarks)._", ""]
+    for i, p in enumerate(board, 1):
+        hs = p.get("hits") or []
+        pick = lambda pre: ", ".join(h.split(":", 1)[1] for h in hs if h.startswith(pre))
+        tags = " · ".join(f"{lab} {pick(pre)}" for lab, pre in (("AI:", "ai:"), ("task:", "task:"), ("rigour:", "rigour:"))
+                          if pick(pre))
+        pre = " · 📝 preprint" if p["doi"].startswith("10.48550/") else ""
+        L += [f"### 🤖 {i}. {p['title']}" + (" 🆕" if p["first_seen"] == today.isoformat() else ""),
+              f"*{p.get('venue_name') or p['venue']}*{pre} · {p['published']} · {_authors(p)} · DOI "
+              f"[{p['doi']}](https://doi.org/{p['doi']}) · score {p.get('score') or 0} · {tags}", "",
+              p.get("digest") or "_Digest pending (next run)._", curation.line(p), ""]
+    return L
+
+
+def ai4ic_week(store, week):
+    """This week's AI4IC board arrivals, archived ones left out, best first."""
+    rows = store.where("status='candidate' AND week=? AND grp='ai4ic'", (week,))
+    return sorted([p for p in rows if (p.get("user_mark") or "normal") != "archived"], key=lambda p: -(p["score"] or 0))
 
 
 def render_beyond(beyond, today):
@@ -662,8 +854,8 @@ def rerender_week(store, cfg, today, log=print):
     run = {"new": run.get("new", 0), "new_candidates": run.get("new_candidates") or [],
            "ieee_calls": run.get("ieee_calls", store.calls_today("ieee")), "errors": run.get("errors") or []}
     vpn = {"connected": None, "message": "public APIs only (re-rendered after a pillar change, 0 tokens)"}
-    out.write_text(render(week, friday, today, vpn, papers, also, catch, beyond, notes, edges, "", False, store, cfg, run),
-                   encoding="utf-8")
+    out.write_text(render(week, friday, today, vpn, papers, also, catch, beyond, notes, edges, "", False, store, cfg, run,
+                          ai4ic_week(store, week)), encoding="utf-8")
     log(f"Weekly report {week} re-rendered (still in progress, 0 tokens): the pillar change shows there now")
     return True
 
@@ -810,6 +1002,8 @@ def main():
     ap.add_argument("--no-claude", action="store_true", help="0 tokens: 🧮 draft digests only (= --claude-mode draft)")
     ap.add_argument("--claude-mode", choices=drafter.MODES, help="v3.4.0: draft (0 tokens) · hybrid (drafts + a minimal "
                     "haiku audit of the uncertain ones) · full (every new paper digested by Claude); default config claude.mode")
+    ap.add_argument("--check-claude", action="store_true", help="v3.5.1: test the Claude sign-in with one tiny call; "
+                    "if it works, upgrade the 🧮 fallback drafts to full digests (≤ digests_per_day_max)")
     ap.add_argument("--refine", metavar="DOI", help="✨ AI Refine: a full Claude digest for this one paper now")
     ap.add_argument("--draft-eval", action="store_true", help="0 tokens, read only: drafts vs the stored en-v3 digests "
                     "(accuracy, routing, threshold sweep, token estimate)")
@@ -820,9 +1014,14 @@ def main():
                     "before YYYY (this run only; 0 = all years; default: topic.min_year)")
     ap.add_argument("--split-year", type=int, metavar="YYYY", help="with --topic: papers before YYYY are classics, "
                     "from YYYY on recent (this run only; default: topic.recent_from_year)")
+    ap.add_argument("--ai4ic-scan", action="store_true",
+                    help="v3.5.0: 🤖 AI4IC board now: scan this store again, search the arXiv / OpenAlex pool, refill "
+                         "the board, digest it and write AI4IC_BOARD.md (with --dry-run: on the copy, preview only)")
     ap.add_argument("--topic-title", help="v3.4.2: a short English title for --topic / --recall (dropdown, report, file name)")
     ap.add_argument("--topic-spec", help='v3.4.2: the planned dive as JSON: {"core": [[term, synonym], …], "boosters": […], '
                     '"exclude": […], "power_nw": n, "seeds": [doi, …], "prompt": "scope paragraph"}')
+    ap.add_argument("--replace-topic", metavar="SLUG", help="v3.4.4: with --topic, replace that saved dive (✏️ Edit / Re-run); "
+                    "without it a dive whose title matches an older one is saved next to it")
     ap.add_argument("--recall", help="search the whole store (incl. archived + corpus) locally: 0 API calls, 0 tokens")
     ap.add_argument("--drop-topic", metavar="SLUG", help="delete a topic dive permanently from 🔎 Topic Dives (its papers and "
                     "report files stay; --retire-topic keeps its 🔎 badges)")
@@ -967,6 +1166,7 @@ def main():
     if fetcher.store_paper_count(store_path) == 0:  # checked before Store() creates an empty file
         print("\n" + fetcher.STORE_TIP + "\n")
     store = Store(store_path)
+    HEALTH["store"] = store  # v3.5.1: claude() records claude_health here
     mode = claude_mode(cfg, a)  # v3.4.0: draft | hybrid | full (drafter.py)
     if a.draft_eval:
         return draft_eval(store, cfg)
@@ -1006,12 +1206,41 @@ def main():
         curation.sync_markdown_marks(store, cfg, read_edits=False)  # bring every report's boxes in line
         html_renderer.write_all(store, cfg)  # after the .md boxes are final
 
+    if a.check_claude:  # v3.5.1 🔄 Re-test Sign-In & Upgrade Drafts (STARTUP.html → /api/check_claude)
+        rc = check_claude(store, cfg)
+        if not a.dry_run:
+            rerender_week(store, cfg, today, lambda m: print("Weekly report re-rendered (0 tokens)"))
+            html_renderer.write_all(store, cfg)
+        print(f"Done in {time.time() - T0:.1f} s.", flush=True)
+        return rc
     if a.refine:  # ✨ AI Refine (DASHBOARD.html button → /api/run refine, or a terminal)
         rc = refine(store, cfg, a.refine)
         if not a.dry_run:
             html_renderer.write_all(store, cfg)
         print(f"Done in {time.time() - T0:.1f} s.", flush=True)
         return rc
+
+    if a.ai4ic_scan:  # v3.5.0
+        if not ai4ic.enabled(cfg):
+            print("AI4IC board is off (config.json ai4ic.enabled)")
+            return 1
+        ai4ic.scan_store(cfg, store, today, print, force=True)
+        ai4ic.collect(cfg, store, today, print, force_pool=True)
+        print(f"AI4IC re-gate: {ai4ic.rescore(cfg, store)} score(s) changed")
+        print(f"AI4IC board: +{ai4ic.replenish(cfg, store, week)} from the pool")
+        digest_ai4ic(store, cfg, print, mode)
+        board = sorted(ai4ic.board(store), key=lambda p: -(p["score"] or 0))
+        pool = store.where("grp='ai4ic' AND status='pool'")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        f = out_dir.parent / "AI4IC_BOARD.md"
+        lines = [f"# 🤖 AI4IC board ({today.isoformat()}{', dry run' if a.dry_run else ''})", "",
+                 f"{len(board)} on the board · {len(pool)} in the pool"] + render_ai4ic(board, today)
+        f.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        print(f"Wrote {f}")
+        if not a.dry_run:
+            refresh_catalog()
+        print(f"Done in {time.time() - T0:.1f} s.", flush=True)
+        return 0
 
     if final and not a.dry_run and not a.no_auto_sync and store.meta("friday_pull") != today.isoformat():
         sc = cfg.get("schedule") or {}
@@ -1083,7 +1312,8 @@ def main():
     if a.recall:
         topic.recall(a.recall, cfg, store, spec=tspec, title=a.topic_title)
     if a.topic:
-        topic.run(a.topic, cfg, store, a.max_ieee, claude, print, use_claude=mode != "draft", spec=tspec, title=a.topic_title)
+        topic.run(a.topic, cfg, store, a.max_ieee, claude, print, use_claude=mode != "draft", spec=tspec, title=a.topic_title,
+                  replace=a.replace_topic)
     if a.add or a.seed_pillars is not None or a.pin_anchors:
         print(f"Anchors: {pins.sync_anchors(store, cfg)} pinned as 🏛️ Classic / Anchor")
         if a.pin_anchors and a.pillar:  # v3.0.7: STARTUP.html → ＋ Add New Pillar files its anchors under it
@@ -1123,12 +1353,17 @@ def main():
             refilled = catalog.pillar_replenish(store, cfg, week, fresh=not a.rescore)
             print("Pillar replenish: " + pillar_line(refilled), flush=True)
             print(f"Beyond board: +{fetcher.beyond_replenish(cfg, store, week)} from the pool")
+            if ai4ic.enabled(cfg):
+                if a.rescore:
+                    print(f"AI4IC re-gate: {ai4ic.rescore(cfg, store)} score(s) changed")
+                print(f"AI4IC board: +{ai4ic.replenish(cfg, store, week)} from the pool")
         if board:
             try:  # the board's new papers (and the replenished / seeded IEEE papers, ≤ digests_per_day_max)
                 if refilled or a.seed_pillars is not None:
                     digest_new(store, cfg, week, today, print, mode)
                 else:
                     digest_beyond(store, cfg, print, mode)
+                    digest_ai4ic(store, cfg, print, mode)
             except Exception as e:
                 print(f"Digest failed (retried next run): {e}", file=sys.stderr)
         if a.retire_pillar or a.delete_pillar or a.unretire_pillar:  # v3.4.2: this week's report too
@@ -1159,6 +1394,8 @@ def main():
     print("Catch-up: " + pillar_line(catalog.pillar_replenish(store, cfg, week)))
     print(f"Anchors: {pins.sync_anchors(store, cfg)} pinned as 🏛️ Classic / Anchor")
     print(f"Beyond board: +{fetcher.beyond_replenish(cfg, store, week)} from the pool")
+    if ai4ic.enabled(cfg):
+        print(f"AI4IC board: +{ai4ic.replenish(cfg, store, week)} from the pool")
 
     ieee_q =("status='candidate' AND week=? AND grp='ieee'", (week,))
     relations.fill_keyrefs(store.where(*ieee_q), cfg, store)  # references first: lineage signal A uses them
@@ -1178,6 +1415,8 @@ def main():
     papers, also = fresh[:cfg["weekly_top"]], fresh[cfg["weekly_top"]:]
     all_beyond = sorted(store.where("status='candidate' AND week=? AND grp='beyond'", (week,)), key=lambda p: -p["score"])
     beyond = [p for p in all_beyond if (p.get("user_mark") or "normal") != "archived"]  # this week's board arrivals
+    all_ai = store.where("status='candidate' AND week=? AND grp='ai4ic'", (week,))
+    ai_board = ai4ic_week(store, week)
     edges, notes = relations.week_relations(papers, store)
     notes.update(relations.week_relations(catch, store)[1])
 
@@ -1199,12 +1438,12 @@ def main():
 
     out_dir.mkdir(parents=True, exist_ok=True)
     out = out_dir / f"{week}.md"
-    out.write_text(render(week, friday, today, vpn, papers, also, catch, beyond, notes, edges, synth, final, store, cfg, run),
-                   encoding="utf-8")
+    out.write_text(render(week, friday, today, vpn, papers, also, catch, beyond, notes, edges, synth, final, store, cfg, run,
+                          ai_board), encoding="utf-8")
     print(f"Wrote {out}")
 
     if final and not a.dry_run:
-        for p in allc + all_beyond:
+        for p in allc + all_beyond + all_ai:
             store.update(p["doi"], {"status": "reported"})
         store.meta("last_finalize", today.isoformat())
     if not a.dry_run:

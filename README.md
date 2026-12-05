@@ -1,4 +1,4 @@
-# 📡 Engineer Paper Radar (v3.4.2)
+# 📡 Engineer Paper Radar (v3.5.3)
 
 **A free, local radar for new engineering and science papers, tuned to your own research.**
 
@@ -31,14 +31,55 @@ bioRxiv / medRxiv）** 以及 **化学与材料**。纯 Python 标准库：无�
 `STARTUP.html` 配置和运行，用 `DASHBOARD.html` 阅读和标记。`config.json`、数据库和 `output/` 只在你的电脑上，不进 Git。
 团队可选用私有数据仓库共享干净语料和各自的标记。每周五：07:00 拉取并在本地生成周报，上午整理，12:00 上传。
 
-## ✨ What's new in v3.4.2
-*v3.4.2 亮点*
+## ✨ What's new in v3.5.3
+*v3.5.3 亮点*
+
+1. **🔒 Locked core concepts & Sonnet planning for Topic Deep-Dives (v3.4.4):** in `STARTUP.html` Step 4,
+   **✨ AI (Sonnet)** concept planning is the default whenever Claude is on (the 🪄 0-token planner runs when AI is
+   off, and never silently overwrites an AI plan). Each 🎯 core group has a **🔒 / 🔓** toggle; group 1, the concept
+   that defines the topic, is always 🔒 required. A paper must match every 🔒 group and all but one of the others;
+   overlapping or plural groups are folded together, generic boosters (cmos, silicon, measured …) are dropped,
+   boosters add at most +1 while a core group is missed, and a relevance floor
+   (`topic.min_rel` 10, `topic.min_rel_frac` 0.5 × the best score) leaves a slot empty rather than padding it.
+   **✏️ Edit / Re-run** replaces the dive (`--replace-topic SLUG`); a new dive with an existing title is saved next to
+   it as `<slug>-YYYYMMDD`. `claude.model` and `claude.plan_model` default to `sonnet`.\
+   专题深挖默认用 ✨ Sonnet 规划核心概念；每个核心组可 🔒 锁定（第 1 组始终锁定），论文必须命中所有锁定组；相关度下限让名额
+   宁缺毋滥；✏️ 编辑重跑会替换原专题。`claude.model` / `plan_model` 默认 `sonnet`。
+2. **🤖 AI4IC rolling board (v3.5.0, off by default):** a side board like 🌍 Beyond IEEE for **AI / LLM methods for
+   analog & mixed-signal IC design**, never a pillar. It keeps the best `ai4ic.board_size` (10) papers of a rolling
+   pool from arXiv, OpenAlex (kept only from the listed `venues`) and your store's own off-pillar papers; a paper needs
+   an AI method **and** an IC-design task (`exclude_digital` drops RTL / logic synthesis / SRAM / CIM / accelerator
+   work without an analog cue). Each card gets a "System & Workflow Takeaway" (`ai4ic.takeaway_target` says for whom;
+   empty = a generic analog-designer workflow). Switch it on in `STARTUP.html` Step 3 or `config.json` → `ai4ic`;
+   `python briefing.py --ai4ic-scan` refills it now. Unselected, uncited arXiv / non-IEEE AI4IC papers stay out of the
+   share database and `peers/<you>.json` unless `ai4ic.share` is true. See [The 🤖 AI4IC board](#ai4ic-board).\
+   新增 🤖 AI4IC 滚动看板（默认关闭）：收集“用 AI / LLM 做模拟与混合信号 IC 设计”的论文，像 🌍 Beyond IEEE 一样独立于支柱，
+   保留最好的 10 篇；未选中、未引用的 arXiv / 非 IEEE 论文默认不进入共享。
+3. **🎚️ A 6-point topical floor (v3.4.4):** a non-pinned paper becomes a daily or catch-up candidate only with
+   `min_topical` (6) raw keyword points of its own; VIP, taste, coupling, anchor and silicon boosts still rank papers
+   but can no longer lift an off-topic paper onto the radar, and a VIP co-author counts only with `vip_min_topical`
+   (3) points. Tutorials, corrections, errata, comments and replies (`catch_up.not_a_paper`) are filtered on every
+   route; papers you marked or cited are never demoted.\
+   论文须自身关键词得分 ≥ 6 才能成为候选，加分项只用于排序；VIP 合作者需 ≥ 3 分；勘误、评论、回复等一律过滤。
+4. **🟡 SYNC Claude health & automatic backfill (v3.5.1–v3.5.3):** with `claude.mode` `hybrid` or `full`, a failed
+   `claude -p` no longer stops a run: papers keep their 🧮 0-token drafts, and the dashboard's **SYNC** pill turns
+   🟡 with **AI CLI missing**, **AI login expired** or **AI call failed** (a usage limit stays quiet and is retried
+   after the reset). The weekly report notes the fallback. Once Claude works again (`claude auth login`, then
+   `STARTUP.html` → Step 5 → **🔄 Re-test** or `python briefing.py --check-claude`), the fallback drafts are upgraded
+   to full digests, at most `digests_per_day_max` a day. Error text is redacted and never stored.\
+   Claude 调用失败时保留 🧮 草稿、运行继续，面板 SYNC 显示 🟡（未安装 / 登录过期 / 调用失败；额度用尽不报警）；恢复后
+   自动把草稿升级为完整摘要。
+
+Earlier releases below. *以下为早期版本亮点。*
+
+### v3.4.2 and earlier
+*v3.4.2 及更早*
 
 1. **🎯 Planned Topic Deep-Dives (v3.4.2):** `STARTUP.html` Step 4 now asks for **① a short Topic Title** and
    **② a Scope paragraph** (plus optional seed DOIs). As you type, **🪄 Plan Concepts (0-Token)** turns the scope
    into three editable chip rows: **🎯 Core concepts** (a paper must match all but one), **🚀 Boosters** (power
    ceiling, seed DOIs and modifiers raise the ranking) and **🚫 Exclude** terms, with local hit counts and a
-   🏛️ classic / 🚀 recent pool estimate. **✨ AI Extract Concepts (Haiku)** does the same with one cheap Claude call
+   🏛️ classic / 🚀 recent pool estimate. **✨ AI Extract Concepts (Haiku; Sonnet since v3.4.4)** does the same with one Claude call
    and handles Chinese or other non-English scopes; titles, keywords and reports are always English. Each dive has
    **✏️ Edit / Re-run**. On the command line: `--topic-title` and `--topic-spec` (JSON); plain `--topic` still works.
    **🗑 Delete** now removes the dive's report files and sends its uncurated papers back to the corpus, and deleting
@@ -916,6 +957,27 @@ arXiv 检索式。每周运行按时间倒序分页查询，只保留标题或�
 `must_all` 不要留空：留空时检索结果会全部保留。专题综述只有在主题本身满足 `must_all` 时才查 arXiv。除非
 `"share": true`、你选中/引用过，或已有的共享文件里本来就有，否则不会进入共享数据库。
 
+<a name="ai4ic-board"></a>
+### The 🤖 AI4IC board
+*🤖 AI4IC 看板*
+
+Off by default (`config.json` → `ai4ic.enabled`, or `STARTUP.html` Step 3). Meant for the IC / ECE preset: a rolling
+side board of **AI / LLM methods for analog & mixed-signal IC design**, shown as 🤖 AI4IC on the dashboard next to
+🌍 Beyond IEEE and never counted as a pillar. Sources: arXiv (`ai4ic.arxiv`: its own `categories` and `queries`,
+daily over `lookback_days`, the whole `pool_days` every `pool_refresh_days`), OpenAlex searches
+(`openalex_queries`, kept only from `venues`) and the off-pillar papers already in your store. A paper needs an AI
+method and an IC-design task; `exclude_digital` drops digital-only work. SPICE, a PDK / process node, silicon, open
+code and benchmarks rank a paper higher, and the best `board_size` (10) stay on the board. Each card's digest ends
+with a **System & Workflow Takeaway** written for `takeaway_target` (leave it empty for a generic analog-designer
+workflow). `python briefing.py --ai4ic-scan` refills the board now and writes `AI4IC_BOARD.md`. With `"share": false`
+(default) unselected, uncited arXiv and non-IEEE AI4IC papers never enter the share database or `peers/<you>.json`;
+AI4IC papers that are shared travel as ordinary IEEE-group papers.
+
+默认关闭（`ai4ic.enabled` 或 STARTUP.html 第 3 步），适合 IC / 电子工程预设：面板上的 🤖 AI4IC 滚动看板收集“用 AI / LLM 做
+模拟与混合信号 IC 设计”的论文，不算支柱。来源为 arXiv、OpenAlex（仅保留 `venues` 中的期刊会议）和库中支柱外的论文；必须同时
+包含 AI 方法和 IC 设计任务，保留最好的 10 篇。`--ai4ic-scan` 立即刷新。默认 `share: false`：未选中、未引用的 arXiv / 非 IEEE
+论文不会进入共享。
+
 ### AI digests with the Claude Code CLI
 *用 Claude Code 生成 AI 摘要*
 
@@ -934,9 +996,16 @@ The weekly synthesis on Fridays needs `hybrid` or `full`. **✨ AI Refine** in t
 `python briefing.py --refine DOI`) writes one full Claude digest for one paper. If `claude` isn't found, the radar
 switches to `--no-claude` (= 🧮 draft) by itself and everything else still works.
 
+Since v3.4.4 `claude.model` and `claude.plan_model` default to `sonnet` (digests, weekly synthesis, Topic Dive
+planning). Since v3.5.1 a failed call in `hybrid` / `full` keeps the 🧮 drafts and turns the dashboard's **SYNC** pill
+🟡 (**AI CLI missing**, **AI login expired** or **AI call failed**; a usage limit stays quiet). After
+`claude auth login`, `python briefing.py --check-claude` (or Step 5 → 🔄 Re-test) makes one tiny test call and, if it
+works, upgrades those drafts to full digests (≤ `digests_per_day_max` a day; the weekly run does the same by itself).
+
 即使没有 `claude`，每篇论文也会在本机以 0 token 生成摘要草稿（🧮）。安装并登录后，用 `claude.mode` 选择：`draft` 不调用
 Claude；`hybrid` 每次运行只用 haiku 检查不确定的草稿和前 3 篇（我们的测试中约省 60–85 % token）；`full`（默认）为每篇新论文
 生成完整摘要。周五的周综述需要 `hybrid` 或 `full`。面板中的 ✨ AI Refine 可为单篇论文生成完整摘要。
+v3.4.4 起默认模型为 `sonnet`；v3.5.1 起调用失败时保留草稿、面板 SYNC 显示 🟡，`--check-claude` 重新测试并自动升级草稿。
 
 ---
 
@@ -1277,6 +1346,7 @@ python briefing.py --adopt-external                     # later: take the ones t
 | `python briefing.py --rescore` | Re-score every paper after a keyword change (0 calls) |
 | `python briefing.py --seed-pillars N` | Put the best papers of each pillar on the radar now: at least N this week, and up to 10 unreviewed |
 | `python briefing.py --topic "..."` | Topic deep-dive (local + OpenAlex [+ IEEE]) |
+| `--replace-topic SLUG` | With `--topic`: replace that saved dive (✏️ Edit / Re-run); without it a dive whose title matches an older one is saved next to it |
 | `python briefing.py --recall "..."` | Search the local store only |
 | `--min-year YYYY` / `--split-year YYYY` | With `--topic` / `--recall`: ignore older papers / move the classics–recent boundary, this run only |
 | `python briefing.py --retire-topic SLUG` / `--unretire-topic SLUG` | 🏺 Retire a topic dive (everything kept) / ↺ restore it |
@@ -1309,6 +1379,8 @@ python briefing.py --adopt-external                     # later: take the ones t
 | `--no-claude` | Add to any command: no AI calls (digests are 🧮 0-token drafts, no synthesis) |
 | `--claude-mode draft\|hybrid\|full` | This run only: the digest mode (overrides `config.json` → `claude.mode`) |
 | `python briefing.py --refine DOI` | ✨ AI Refine: one full Claude digest for this paper now |
+| `python briefing.py --check-claude` | One tiny Claude test call; if it works, upgrade the 🧮 fallback drafts to full digests |
+| `python briefing.py --ai4ic-scan` | 🤖 AI4IC board now: rescan the store, search arXiv / OpenAlex, refill and digest the board, write `AI4IC_BOARD.md` |
 | `python briefing.py --draft-eval` | 0 tokens, changes nothing: the 🧮 drafts compared with your stored Claude digests (accuracy, routing, token estimate) |
 | `--dry-run` | Work on a copy of the store, write to `output/_archive/_dryrun/` |
 
@@ -1334,7 +1406,9 @@ python briefing.py --adopt-external                     # later: take the ones t
 | `fetcher.py`, `topic.py`, `relations.py`, `pins.py` | Collection, scoring, deep-dives, lineage, pinning |
 | `venues.py` | 📚 Watched venues: the Quick-Pick Catalog, the venue / pattern checks, the live Crossref + OpenAlex check |
 | `data_repo.py` | Private shared data repos: clone, pull, sync, peer overlays (`peers/<id>.json`), `read_repos` |
-| `arxiv_source.py` | The optional arXiv feed (`config.json` → `arxiv`) |
+| `arxiv_source.py` | The optional arXiv feed (`config.json` → `arxiv`), also used by the 🤖 AI4IC board |
+| `ai4ic.py` | 🤖 AI4IC rolling board (`config.json` → `ai4ic`, `--ai4ic-scan`; v3.5.0) |
+| `claude_health.py` | Claude sign-in / call health, the 🟡 SYNC alert and the draft-upgrade backlog (v3.5.1) |
 | `catalog.py`, `html_renderer.py`, `curation.py` | Master table, BibTeX, dashboard, ✅/⭐/🗄️ marks |
 | `store.py`, `paths.py`, `env_guard.py` | Paper store, output paths (`./output`), portable mode |
 | `vpn_checker.py` | Optional campus-VPN check for your own institution (`--require-vpn`, `--fetch-pdf`; set up in `config.json` → `vpn`) |
@@ -1438,7 +1512,7 @@ If Engineer Paper Radar helps your research, please cite it. GitHub's **"Cite th
   author    = {jdong-p},
   title     = {{Engineer Paper Radar: Automated Literature Intelligence, Verification Filtering, and Federated Curation}},
   year      = {2026},
-  version   = {3.3.3},
+  version   = {3.5.3},
   url       = {https://github.com/jdong-p/engineer-paper-radar},
   license   = {MIT},
   note      = {Contributors: Daidingxx}

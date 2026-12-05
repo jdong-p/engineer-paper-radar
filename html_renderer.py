@@ -432,8 +432,11 @@ function syncAge(iso) {
   return m < 60 ? Math.max(1, Math.round(m)) + ' min' : m < 1440 ? Math.round(m / 60) + ' h' : Math.round(m / 1440) + ' d';
 }
 function syncEsc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c])); }
+// v3.5.1: Claude sign-in health: the live answer of /api/check_updates beats the one baked into the page
+function aiHealth() { return (typeof UPDR !== 'undefined' && UPDR && UPDR.claude_health) || (PAGE && PAGE.claude_health) || null; }
 function syncIssues() {
-  const out = [], rs = PAGE.repo_sync;
+  const out = [], rs = PAGE.repo_sync, ai = aiHealth();
+  if (!RO && ai && ai.alert) out.push(ai.label || 'AI login expired');  // v3.5.2: AI CLI missing / AI login expired / AI call failed
   if (!RO && !LIVE) out.push('offline');
   if (!RO && pending()) out.push(pending() + ' queued');
   if (rs && rs.configured) {
@@ -473,6 +476,11 @@ function syncMenu() {
   else r.push(`<div class="srow">🟡 Offline: ${SRV} is not reachable. Clicks are kept in this browser${HANDLE ? ' and auto-saved to your curation_marks.json' : ''}.</div>`,
               `<button class="btn" onclick="pillClick()">🔄 Retry${window.showSaveFilePicker ? ' / 📁 auto-save to curation_marks.json' : ''}</button>`);
   if (!RO) r.push(`<button class="btn" onclick="saveMarks()" title="Only needed offline">💾 Save Marks (<span id="pending" class="count">${pending()}</span> queued)</button>`);
+  const ai = aiHealth();
+  if (!RO && ai && ai.alert)
+    r.push('<div class="mhead">🤖 Claude AI</div>',
+      `<div class="srow">${syncEsc(ai.detail || '⚠️ Claude AI needs attention')}</div>`,
+      `<a class="btn" href="${setup}#c-advanced">${ai.kind === 'cli_missing' ? '🔧 Fix the Claude CLI' : ai.kind === 'error' ? '🔄 Re-test Claude' : '🔑 Fix sign-in &amp; upgrade drafts'}</a>`);
   r.push('<div class="mhead">📚 Shared data repo</div>');
   if (!rs || !rs.configured) r.push('<div class="srow small">⚪ No shared repo set up (⚙️ Setup → Step 2). Solo use works fine.</div>');
   else {
@@ -660,6 +668,7 @@ def paper_records(store, cfg, dives=None):
 
 
 DIGEST_SRC = {"draft": "🧮 0-token draft", "draft-queued": "🧮 0-token draft (🔍 audit queued)",
+              "draft-fallback": "🧮 0-token draft (Claude call failed: 🤖 upgrade queued)",
               "audit-pass": "🔍 draft confirmed by Claude's audit", "audit-patch": "🔍 draft corrected by Claude's audit",
               "refine": "✨ AI Refined (full Claude digest)", "claude": "🤖 Claude digest"}
 
@@ -676,8 +685,9 @@ def _record(p, cfg, kwmap, keys, in_topic):
         "year": catalog._year(p), "score": p.get("score") or 0,
         "authors": catalog._first_last(p), "all_authors": ", ".join((p.get("authors") or [])[:12]),
         # the automatic guess; the page shows the user's override (in the mark, "+si"/"+sim") on top of it
-        "silicon_auto": catalog.silicon(p, cfg, auto=True), "pillar": catalog.pillar_of(p, kwmap) if p.get("grp") != "beyond" else 0,
-        "beyond": p.get("grp") == "beyond", "lineage": bool(lin), "status": p.get("status"), "week": p.get("week") or "",
+        "silicon_auto": catalog.silicon(p, cfg, auto=True), "pillar": catalog.pillar_of(p, kwmap) if p.get("grp") not in ("beyond", "ai4ic") else 0,
+        "beyond": p.get("grp") == "beyond", "ai4ic": p.get("grp") == "ai4ic",
+        "preprint": p["doi"].startswith("10.48550/"), "lineage": bool(lin), "status": p.get("status"), "week": p.get("week") or "",
         "pin": catalog.PIN_TAG.get(p.get("pin"), ""), "catchup": bool(p.get("catchup")),
         # core radar = weekly candidates/reported (incl. catch-up, Beyond IEEE) and pinned papers; a
         # topic-dive-only paper is not core, so it stays out of 📋 Active and the pillar views
@@ -715,12 +725,13 @@ def peer_records(store, cfg, peer):
         if not p:
             continue
         beyond = status == "beyond" or p.get("grp") == "beyond"
+        ai = p.get("grp") == "ai4ic"
         p = {**p, "score": score or 0, "user_mark": mark or "normal", "cited": cited or 0, "user_note": note,
              "user_silicon": si, "status": "candidate" if status == "beyond" else status, "pin": None,
              "catchup": None, "week": None, "hits": [], "digest": store_mod._strip_pillar(p.get("digest"))}
         r = _record(p, cfg, {}, keys, {})
-        r["pillar"] = 0 if beyond else (int(pillar) if str(pillar or "").isdigit() else 0)
-        r["beyond"] = beyond
+        r["pillar"] = 0 if beyond or ai else (int(pillar) if str(pillar or "").isdigit() else 0)
+        r["beyond"], r["ai4ic"] = beyond, ai
         recs.append(r)
     return recs
 
@@ -752,8 +763,9 @@ const open = new Set(), tagOpen = new Set();
 let tagsOn = false; try { tagsOn = localStorage.getItem('paper_radar_tags') === '1'; } catch (e) {}
 // pillars come from config.json "pillars" (catalog.PILLARS): [{k: 'p1', n: 1, short: 'Pillar 1', name: '…'}]
 const PILLARS = PAGE.pillars || [];
-const GROUPS = PILLARS.map(x => [x.k, x.short, x.name]).concat([['beyond', '🌍 Beyond IEEE', '🌍 Beyond IEEE (Nature / Science): the rolling board']]);
-const GROUPED = Object.fromEntries(PILLARS.map(x => [x.k, p => p.pillar === x.n]).concat([['beyond', p => p.beyond]]));
+const GROUPS = PILLARS.map(x => [x.k, x.short, x.name]).concat([['beyond', '🌍 Beyond IEEE', '🌍 Beyond IEEE (Nature / Science): the rolling board']])
+  .concat(PAGE.ai4ic ? [['ai4ic', '🤖 AI4IC', '🤖 AI4IC: AI for analog & mixed-signal IC design (arXiv / TCAD / DAC / NeurIPS …), the rolling board']] : []);
+const GROUPED = Object.fromEntries(PILLARS.map(x => [x.k, p => p.pillar === x.n]).concat([['beyond', p => p.beyond], ['ai4ic', p => p.ai4ic]]));
 const GROUP_LABEL = Object.fromEntries(GROUPS.map(([k, l]) => [k, l]).concat(ANTIQUES.map(a => [a.k, '🏺 ' + a.key])));
 const WEEKS = PAGE.weeks || [];  // [{week, href}] newest first
 let wkSel = WEEKS.length ? WEEKS[0].week : '';
@@ -762,7 +774,7 @@ const FILTERS = [['all','All'],['candidate','📋 Candidate'],['selected','✅ S
   ['weekly','📅 Weekly Brief'],['topic','🔎 Topic Dives'],
   ['silicon', BADGE.view],['pinned','🏛️ Anchors & Pinned'],['lineage','📈 Journal Extensions'],['archived','🗄️ Archived']];
 const TIERED = {weekly: true, topic: true};  // views with a tier-2 and a tier-3 bar
-const VIEW_TITLE = {weekly: 'The radar\'s own papers: weekly + catch-up + pinned, by pillar, and 🌍 Beyond IEEE',
+const VIEW_TITLE = {weekly: 'The radar\'s own papers: weekly + catch-up + pinned, by pillar, 🌍 Beyond IEEE and 🤖 AI4IC',
   topic: 'Papers from your --topic deep-dives, one banner per dive'};
 // which views sit on the main bar and which in 📁 More Views, in order: the user's layout (drag & drop, or
 // ⚙️ Customize views in the folder). Shared by every device (v2.12): saved by the sync server (POST /prefs →
@@ -776,7 +788,7 @@ function normLayout(l) {
   const known = new Set(FILTERS.map(f => f[0])), seen = new Set();
   // v2.15: the old top-level pillar / 🌍 Beyond buttons moved under 📅 Weekly Brief, which takes the first one's place
   let moved = false;
-  const legacy = a => (Array.isArray(a) ? a : []).flatMap(k => /^p\d+$/.test(k) || k === 'beyond' ? (moved ? [] : (moved = true, ['weekly'])) : [k]);
+  const legacy = a => (Array.isArray(a) ? a : []).flatMap(k => /^p\d+$/.test(k) || k === 'beyond' || k === 'ai4ic' ? (moved ? [] : (moved = true, ['weekly'])) : [k]);
   const clean = a => legacy(a).filter(k => known.has(k) && !seen.has(k) && seen.add(k));
   const out = l ? {main: clean(l.main), more: clean(l.more), t: Number(l.t) || 0} : {main: [], more: [], t: 0};
   for (const k of DEFAULT_LAYOUT.main) if (!seen.has(k)) { out.main.push(k); seen.add(k); }
@@ -847,7 +859,7 @@ function reviewed(p) { return stageOf(p.doi) !== 'normal' || citedOf(p.doi); }
 // or Beyond IEEE (w = 'all' or a group); in 🔎 Topic Dives, the papers of every dive or of one (t)
 function inTier2(p, v, w, t) {
   if (v === 'weekly' && ANT[w]) return p.antique === ANT[w].key;  // 🏺 a retired pillar's whole collection
-  if (v === 'weekly') return (p.core || (reviewed(p) && (p.pillar > 0 || p.beyond))) && (w === 'all' || GROUPED[w](p));
+  if (v === 'weekly') return (p.core || (reviewed(p) && (p.pillar > 0 || p.beyond || p.ai4ic))) && (w === 'all' || GROUPED[w](p));
   if (v === 'topic') return t === 'all' ? p.topics.some(x => DIVE[x.slug] && !DIVE[x.slug].retired) : p.topics.some(x => x.slug === t);
   return false;
 }
@@ -1050,7 +1062,8 @@ function rowHtml(p) {
     const isOpen = open.has(p.doi);
     // [plain text for the tooltip, html]
     const tagList = [p.pin && [p.pin, `<span class="tag">${p.pin}</span>`], p.catchup && ['⏪ catch-up', '<span class="tag">⏪ catch-up</span>'],
-      p.beyond && ['🌍 Beyond', '<span class="tag">🌍 Beyond</span>'], p.lineage && ['📈 Ext.', '<span class="tag">📈 Ext.</span>'],
+      p.beyond && ['🌍 Beyond', '<span class="tag">🌍 Beyond</span>'], p.ai4ic && ['🤖 AI4IC', '<span class="tag">🤖 AI4IC</span>'],
+      p.preprint && ['📝 Preprint', '<span class="tag">📝 Preprint</span>'], p.lineage && ['📈 Ext.', '<span class="tag">📈 Ext.</span>'],
       p.week && [p.week, `<span class="tag">${p.week}</span>`],
       p.antique && ['🏺 ' + p.antique, `<span class="tag antique" title="${escA('Retired pillar: ' + ((ANT_BY_KEY[p.antique] || {}).name || p.antique) + (ANT_BY_KEY[p.antique] ? ' (retired ' + ANT_BY_KEY[p.antique].retired_at + ')' : ''))}">🏺 ${esc(p.antique)}</span>`],
       ...p.topics.flatMap(t => { const d = DIVE[t.slug]; if (!d) return [];
@@ -1081,6 +1094,7 @@ function rowHtml(p) {
 // the Pillar column: 'P1 · Temp' (full name on hover) or 🌍 Beyond
 function pillarPill(p) {
   if (p.beyond) return '<span class="tag ppill">🌍 Beyond</span>';
+  if (p.ai4ic) return '<span class="tag ppill">🤖 AI4IC</span>';
   const x = PILLARS.find(x => x.n === p.pillar);
   return x ? `<span class="tag ppill" title="${escA(x.name)}">${esc(x.short)}</span>` : '–';
 }
@@ -1110,6 +1124,14 @@ render();
 """
 
 
+def claude_health_view(store, cfg):
+    """v3.5.1: the 🟡 SYNC 'AI login expired' data: state, since, queued fallback drafts, mode, token boolean."""
+    import claude_health
+    import drafter
+    n = store.db.execute(claude_health.FALLBACK_SQL).fetchone()[0]
+    return claude_health.view(store.meta("claude_health"), drafter.effective_mode(cfg), n, claude_health.has_claude(cfg))
+
+
 def write_dashboard(store, cfg, path, peers=()):
     dives = topic_dives(store, cfg)
     recs = paper_records(store, cfg, dives)
@@ -1117,6 +1139,8 @@ def write_dashboard(store, cfg, path, peers=()):
             "prefs": curation.load_prefs(cfg),  # the shared bar layout, for pages opened offline
             "marks": {r["doi"]: r["mark"] for r in recs}, "bib": {r["doi"]: r["bib"] for r in recs},
             "notes": {r["doi"]: r["note"] for r in recs if r["note"]},
+            "ai4ic": bool((cfg.get("ai4ic") or {}).get("enabled")) or any(r["ai4ic"] for r in recs),  # v3.5.0 tier 2
+            "claude_health": claude_health_view(store, cfg),  # v3.5.1 🟡 SYNC · AI login expired
             "pillars": [{"k": f"p{i}", "n": i, "short": catalog.pillar_short(i, n), "name": f"Pillar {i}: {n}"}  # tier 2 of 📅 Weekly Brief
                         for i, n in enumerate(cfg.get("pillars") or [], 1)],
             "antiques": [{"k": f"ant{i}", "key": k, **v} for i, (k, v) in  # v3.0.8: 🏺 retired pillars
@@ -1332,7 +1356,7 @@ def write_peer_dashboards(store, cfg, log=print):
         names = info.get("pillars") or [f"Pillar {k}" for k in range(1, max(r["pillar"] for r in recs) + 1)]
         data = {"generated": gen, "papers": recs, "topics": [], "weeks": [], "readonly": True, "peer": peer,
                 "marks": {r["doi"]: r["mark"] for r in recs}, "bib": {r["doi"]: r["bib"] for r in recs},
-                "notes": {r["doi"]: r["note"] for r in recs if r["note"]},
+                "notes": {r["doi"]: r["note"] for r in recs if r["note"]}, "ai4ic": any(r["ai4ic"] for r in recs),
                 "pillars": [{"k": f"p{i}", "n": i, "short": catalog.pillar_short(i, name, own=False), "name": name}
                             for i, name in enumerate(names, 1)],
                 "sync": {"hosts": [], "port": 0, "token": "", "timeout": 0},  # no token: this page can't write

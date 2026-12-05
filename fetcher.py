@@ -34,6 +34,7 @@ from env_guard import ensure_minisforum_env
 ensure_minisforum_env()
 import scorer  # v3.0 boosters (coupling, taste)
 import venues as venue_rules  # v3.3.0: IEEE query / Crossref prefixes of a venue
+import ai4ic  # v3.5.0: the 🤖 AI4IC board (its own gate; uses this module only inside functions)
 HERE = Path(__file__).resolve().parent
 IEEE_URL = "https://ieeexploreapi.ieee.org/api/v1/search/articles?"
 
@@ -655,13 +656,16 @@ def rescore_all(cfg, store, log=print):
                 continue
             ok, s, hits = beyond_score(p, bv, cfg)
             s = s if ok else 0
+        elif p.get("grp") == "ai4ic":  # v3.5.0: re-gated by the AI4IC gate, never a pillar candidate
+            ok, s, hits = ai4ic.score(p, cfg)
+            s = s if ok else 0
         else:
             s, hits = score(p, cfg, anchors)
         upd = {}
         if (s, hits) != (p["score"], p["hits"]):
             upd.update(score=s, hits=hits)
             changed += 1
-        if p.get("grp") != "beyond" and p["status"] == "skipped" and s >= cfg["min_score"]:
+        if p.get("grp") not in ("beyond", "ai4ic") and p["status"] == "skipped" and gate_ok(p, s, hits, cfg):  # v3.4.4
             upd.update(status="candidate", week=week, related=find_related(p, store))
             unskipped += 1
         if upd:
@@ -888,18 +892,49 @@ def score(p, cfg, anchor_refs=frozenset()):
         total, hits = total + cfg.get("negative_penalty", -5), [f"negative:{neg}"] + hits
     if anchor_refs & set(p.get("refs") or []):
         total, hits = total + cfg["anchor_boost"], hits + ["cites an anchor"]
-    for v in vip_match(p.get("authors"), cfg.get("vip_authors", [])):
-        total, hits = total + cfg.get("vip_boost", 3), hits + [f"vip_author:{v}"]
-        break  # one boost per paper, however many VIP co-authors
+    # v3.4.4: a VIP co-author only counts on a paper that is on topic (≥ vip_min_topical raw keyword points)
+    if sum(w for w, label, *_ in items if w > 0 and label in hits) >= cfg.get("vip_min_topical", 3):
+        for v in vip_match(p.get("authors"), cfg.get("vip_authors", [])):
+            total, hits = total + cfg.get("vip_boost", 3), hits + [f"vip_author:{v}"]
+            break  # one boost per paper, however many VIP co-authors
     for label, pts in scorer.extra(p, cfg):  # v3.0: coupling with your core papers, your taste model
         total, hits = total + pts, hits + [f"{label}:{pts:+d}"]
     if p.get("abstract") or p.get("user_silicon"):
         status = p.get("user_silicon") or verification(p, cfg)  # the user's call after reading the PDF wins
         if status == "silicon_verified":
             total, hits = total + cfg["verification"]["silicon_bonus"], hits + ["silicon_verified"]
-        elif status == "simulation_only":
+        elif status == "simulation_only" and p.get("grp") != "ai4ic":  # v3.5.0: AI4IC is simulation-based by design
             total, hits = total + cfg["verification"]["simulation_penalty"], hits + ["simulation_only"]
     return total, hits
+
+
+def topical_points(hits, cfg):
+    """v3.4.4: the raw positive keyword points among a paper's hits (no title boost, VIP, taste, coupling, anchor or
+    silicon bonus): what says the paper is about one of the pillars."""
+    items = _kw_plan(cfg)[0]
+    have = set(hits or [])
+    return sum(w for w, label, *_ in items if w > 0 and label in have)
+
+
+_NOT_PAPER = {"rx": None, "src": None}
+
+
+def not_a_paper(p, cfg):
+    """v3.4.4: catch_up.not_a_paper (tutorials, forums, corrections, errata, comments, replies) for every route into
+    the candidates, not only the catch-up."""
+    src = (cfg.get("catch_up") or {}).get("not_a_paper") or ""
+    if _NOT_PAPER["src"] != src:
+        _NOT_PAPER.update(src=src, rx=re.compile(src) if src else None)
+    rx = _NOT_PAPER["rx"]
+    return bool(rx and rx.search(f"{p.get('title') or ''}\n{p.get('abstract') or ''}"))
+
+
+def gate_ok(p, s, hits, cfg):
+    """v3.4.4 daily / catch-up gate for a non-pinned IEEE paper: score ≥ min_score AND ≥ min_topical (6) raw topical
+    keyword points AND not a tutorial / correction / erratum. Boosts (title, VIP, taste, coupling, silicon) still rank
+    papers above the gate but can no longer carry an off-topic paper over it."""
+    return (s >= cfg["min_score"] and topical_points(hits, cfg) >= cfg.get("min_topical", 6)
+            and not not_a_paper(p, cfg))
 
 
 def _norm(t):
@@ -1009,10 +1044,12 @@ def collect(cfg, store, today, log=print, backfill=True):
     for p in store.where("status='pending' OR (status='skipped' AND first_seen >= ?)", (since.isoformat(),)):
         s, hits = score(p, cfg, anchors)
         age = (today - date.fromisoformat(p["first_seen"])).days
-        if s >= cfg["min_score"]:
+        if gate_ok(p, s, hits, cfg):  # v3.4.4: ≥ min_score AND ≥ min_topical raw keyword points, not an erratum
             store.update(p["doi"], {"score": s, "hits": hits, "status": "candidate", "week": week,
                                     "related": find_related(p, store)})
             st["new_candidates"].append(p["doi"])
+        elif (p.get("abstract") or age > cfg["abstract_give_up_days"]) and ai4ic.route(p, cfg, store):
+            st.setdefault("ai4ic_routed", []).append(p["doi"])  # v3.5.0: off-pillar, but an AI4IC paper → its pool
         elif p.get("abstract") or age > cfg["abstract_give_up_days"]:
             store.update(p["doi"], {"score": s, "hits": hits, "status": "skipped"})
         else:
@@ -1020,13 +1057,21 @@ def collect(cfg, store, today, log=print, backfill=True):
     # re-score open candidates (late abstracts, config changes); demote those now below the threshold
     for p in store.where("status='candidate' AND grp='ieee'"):
         s, hits = score(p, cfg, anchors)
-        if s < cfg["min_score"] and not p.get("pin"):  # a pinned paper stays, whatever its score
+        # a pinned paper stays, whatever its score; v3.4.4: so does one the user marked (✅ / 🗄️ / ⭐)
+        marked = (p.get("user_mark") or "normal") != "normal" or p.get("cited")
+        if not gate_ok(p, s, hits, cfg) and not p.get("pin") and not marked:
             store.update(p["doi"], {"score": s, "hits": hits, "status": "skipped"})
         elif (s, hits) != (p["score"], p["hits"]):
             store.update(p["doi"], {"score": s, "hits": hits})
 
     log("  -- beyond IEEE (OpenAlex/Crossref) --")
     st["beyond"] = collect_beyond(cfg, store, today, week, log)
+    if ai4ic.enabled(cfg):
+        log("  -- 🤖 AI4IC (arXiv / OpenAlex venues / this store, 0 IEEE calls) --")
+        try:
+            st["ai4ic"] = ai4ic.collect(cfg, store, today, log)
+        except Exception as e:  # never fail the daily run for the side board
+            st["errors"].append(f"AI4IC: {e}")
     st["backfill"] = run_backfill(cfg, store, today, log) if backfill else 0
     st["ieee_calls"] = store.calls_today("ieee")
     return st

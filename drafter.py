@@ -418,6 +418,20 @@ def draft_beyond(p, cfg):
                       "- **💡 System Concept & IC Takeaway:** not drafted at 0 tokens (✨ AI Refine writes it)"])
 
 
+def draft_ai4ic(p, cfg):
+    """v3.5.0: a 0-token 🤖 AI4IC draft (until the Claude ai4ic-v1 digest comes, or in Draft mode): the core sentences
+    and the gate / rigour cues the AI4IC gate found."""
+    abstract = p.get("abstract") or ""
+    title = normalize(p.get("title") or "")
+    core_s, _ = core(sentences(abstract), title) if abstract else ([title], 0.0)
+    h = p.get("hits") or []
+    pick = lambda pre: ", ".join(x.split(":", 1)[1] for x in h if x.startswith(pre)) or "not stated"
+    return "\n".join([f"- **Design task:** {' '.join(core_s) or 'not stated'} (cues: {pick('task:')})",
+                      f"- **AI method & model scale:** {pick('ai:')}",
+                      f"- **Validation & open-source status:** {pick('rigour:')}",
+                      "- **💡 System & Workflow Takeaway:** not drafted at 0 tokens (✨ AI Refine writes it)"])
+
+
 def _verdict_line(f, cfg):
     import presets
     si, sim = presets.verdicts(cfg)[0]
