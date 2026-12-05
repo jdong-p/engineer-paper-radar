@@ -22,6 +22,7 @@ from pathlib import Path
 from env_guard import ensure_minisforum_env
 
 ensure_minisforum_env()
+import ai4ic
 import catalog
 import curation
 import presets
@@ -162,7 +163,9 @@ gap:4px;min-width:230px;max-height:75vh;overflow-y:auto;box-shadow:0 8px 24px rg
 .tier3{background:var(--bg);padding-top:6px;padding-bottom:6px}
 select.divesel{max-width:min(52vw,560px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}select.divesel option{white-space:normal}.tlabel{align-self:center}.push{flex:1}
 .tag.antique{background:transparent;border:1px dashed var(--line);color:var(--muted)}
+.tag.track{background:transparent;border:1px solid var(--accent);color:var(--accent);cursor:pointer;margin-right:3px}
 .tag.notetag{background:var(--citebg);color:var(--fg);font-weight:600}
+.tag.bibup{background:transparent;border:1px solid var(--accent);color:var(--fg);font-weight:600}
 .noteline{display:flex;flex-wrap:wrap;align-items:center;gap:6px}input.note{flex:1;min-width:220px;max-width:640px;
 padding:4px 8px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--fg);font:inherit;font-size:13.5px}
 input.note:focus{outline:none;border-color:var(--accent)}.nstate{color:var(--ok);font-size:12px}
@@ -658,13 +661,22 @@ def paper_records(store, cfg, dives=None):
         for p in ps:
             pool[p["doi"]] = p
     for p in store.where("user_mark IN ('selected','archived') OR cited=1 OR (retired_pillar IS NOT NULL AND "
-                         "(status != 'archive' OR COALESCE(user_note,'') != '' OR pin IS NOT NULL))"):  # + 🏺 antiques
+                         "(status != 'archive' OR COALESCE(user_note,'') != '' OR pin IS NOT NULL)) "  # + 🏺 antiques
+                         "OR (grp='ai4ic' AND pin IS NOT NULL)"):  # v3.6.0: 🏛️ / 📌 AI4IC pins
         pool[p["doi"]] = p
     if cfg.get("dashboard_corpus"):  # Starter Edition: the whole pre-loaded IEEE corpus is searchable under "All"
         for p in store.where("grp='ieee' AND status != 'external_ro'"):  # not a read_repos friend's corpus
             pool.setdefault(p["doi"], p)
     keys, kwmap = set(), catalog._kw_pillars(cfg)
-    return [_record(p, cfg, kwmap, keys, in_topic) for p in sorted(pool.values(), key=lambda p: p["doi"])]
+    rel = {}
+    ai = [p for p in pool.values() if p.get("grp") == "ai4ic"]
+    if ai:  # v3.7.0: 🤖 AI4IC relations (corpus links, shared references, core-paper citation trail, key prior work)
+        try:
+            ai4ic._ensure_core(cfg, store)
+            rel = relations.trail_notes(sorted(ai, key=lambda p: -(p.get("score") or 0)), store)
+        except Exception:
+            rel = {}
+    return [_record(p, cfg, kwmap, keys, in_topic, rel.get(p["doi"])) for p in sorted(pool.values(), key=lambda p: p["doi"])]
 
 
 DIGEST_SRC = {"draft": "🧮 0-token draft", "draft-queued": "🧮 0-token draft (🔍 audit queued)",
@@ -673,10 +685,17 @@ DIGEST_SRC = {"draft": "🧮 0-token draft", "draft-queued": "🧮 0-token draft
               "refine": "✨ AI Refined (full Claude digest)", "claude": "🤖 Claude digest"}
 
 
-def _record(p, cfg, kwmap, keys, in_topic):
-    """One paper as page data (the dashboard and the peer pages); its BibTeX key is made unique within `keys`."""
+LIN_LABEL = {"journal_extension_of": "Extended from", "has_journal_extension": "Journal extension",
+             "published_version_of": "Published version of the arXiv preprint",  # v3.7.0 🤖 AI4IC
+             "has_published_version": "Formal venue version"}
+
+
+def _record(p, cfg, kwmap, keys, in_topic, rel=None):
+    """One paper as page data (the dashboard and the peer pages); its BibTeX key is made unique within `keys`.
+    rel (v3.7.0): the 🤖 AI4IC relation notes (relations.trail_notes) for the detail row."""
     key = catalog.bib_key(p, keys)
     lin = p.get("lineage") or []
+    pub = [l for l in lin if l.get("type") in relations.PUB_TYPES]
     digest = p.get("digest") or ""
     ym = relations._ym(p.get("published"))  # IEEE dates come as '2026-10-21', 'Oct. 2026', '14-18 June 2026'
     return {
@@ -687,7 +706,15 @@ def _record(p, cfg, kwmap, keys, in_topic):
         # the automatic guess; the page shows the user's override (in the mark, "+si"/"+sim") on top of it
         "silicon_auto": catalog.silicon(p, cfg, auto=True), "pillar": catalog.pillar_of(p, kwmap) if p.get("grp") not in ("beyond", "ai4ic") else 0,
         "beyond": p.get("grp") == "beyond", "ai4ic": p.get("grp") == "ai4ic",
-        "preprint": p["doi"].startswith("10.48550/"), "lineage": bool(lin), "status": p.get("status"), "week": p.get("week") or "",
+        "tracks": ai4ic.track_tags(p.get("hits")) if p.get("grp") == "ai4ic" else [],  # v3.6.0 🎛️ 📐 🔄 🧱
+        "preprint": p["doi"].startswith("10.48550/"), "lineage": bool(len(lin) > len(pub)),
+        # v3.7.0: 'has' = an arXiv preprint with a formal venue version, 'of' = the venue version of a preprint;
+        # bibup = a ⭐ preprint whose venue version is out (switch its cite.bib @misc entry)
+        "pubver": "has" if any(l["type"] == "has_published_version" for l in pub) else "of" if pub else "",
+        "bibup": bool(p.get("cited")) and any(l["type"] == "has_published_version" for l in pub) or
+                 any(l["type"] == "published_version_of" and l.get("cited") for l in pub),
+        "rel_html": ("<p class='muted'>🔗 <strong>Relations:</strong> " + " · ".join(
+            re.sub(r"\*([^*]+)\*", r"<em>\1</em>", html.escape(x)) for x in rel) + "</p>") if rel else "", "status": p.get("status"), "week": p.get("week") or "",
         "pin": catalog.PIN_TAG.get(p.get("pin"), ""), "catchup": bool(p.get("catchup")),
         # core radar = weekly candidates/reported (incl. catch-up, Beyond IEEE) and pinned papers; a
         # topic-dive-only paper is not core, so it stays out of 📋 Active and the pillar views
@@ -698,10 +725,13 @@ def _record(p, cfg, kwmap, keys, in_topic):
         # v3.4.0: where the digest came from (drafter.py): 🧮 0-token draft, 🔍 audited draft, ✨ refined, or Claude
         "dsrc": DIGEST_SRC.get(p.get("digest_src") or ("claude" if digest else ""), ""),
         "dconf": p.get("draft_conf"),
-        "lineage_html": "".join(f"<p>📈 <strong>{'Extended from' if l['type'] == 'journal_extension_of' else 'Journal extension'}"
-                                f" {html.escape(str(l['venue']))} {l.get('year') or ''}:</strong> "
+        "lineage_html": "".join(f"<p>📈 <strong>{LIN_LABEL.get(l['type'], 'Related version')}"
+                                f" {html.escape(str(l['venue'])) if l['type'] != 'published_version_of' else ''} {l.get('year') or ''}:</strong> "
                                 f"<a href='https://doi.org/{l['doi']}'>{html.escape(l['title'])}</a> "
-                                f"<span class='muted'>({html.escape(l['signal'])})</span></p>" for l in lin),
+                                f"<span class='muted'>({html.escape(l['signal'])})</span>"
+                                + (" <strong>⭐ switch cite.bib from the arXiv @misc to this published version</strong>"
+                                   if (l['type'] == 'has_published_version' and p.get('cited')) or
+                                   (l['type'] == 'published_version_of' and l.get('cited')) else "") + "</p>" for l in lin),
         "abstract": p.get("abstract") or "", "mark": curation.mark_of(p), "note": p.get("user_note") or "",
         "antique": p.get("retired_pillar") or "",  # v3.0.8: 🏺 the retired pillar it belonged to
         "bib": catalog.bib_entry(p, key)}
@@ -756,8 +786,12 @@ const BY_DOI = Object.fromEntries(P.map(p => [p.doi, p]));
 // dive (topicSel) · 3 = the curation stage inside either (sub)
 let view = PAGE.welcome ? 'all' : 'candidate', q = '', sortKey = 'date', sortDir = -1, topicSel = 'all', wsel = 'all',
   userSorted = false, sub = 'all';
+let asel = 'all';  // v3.6.0: tier 2 of 🤖 AI4IC: 'all' or an engineering track (sizing, schematic, migration, layout)
+const TRACKS = PAGE.ai4ic_tracks || [], TRACK = Object.fromEntries(TRACKS.map(t => [t.k, t]));
+const trackShort = t => TRACK[t] ? TRACK[t].icon + ' ' + (TRACK[t].short || TRACK[t].label) : t;  // 🎛️ Sizing
 if (/^#topics?$/.test(location.hash)) view = 'topic';  // v3.0.6: STARTUP.html → 📊 DASHBOARD → 🔎 Topic Dives
 { const m = /^#pillar(\d+)$/.exec(location.hash); if (m) { view = 'weekly'; wsel = 'p' + m[1]; } }  // v3.0.7: → P<N>
+{ const m = /^#ai4ic(?:-(\w+))?$/.exec(location.hash); if (m && PAGE.ai4ic) { view = 'ai4ic'; asel = m[1] || 'all'; } }  // v3.6.0
 let menu = '';  // which 📁 folder is open: 'more' (top bar), 'submore' (tier-3 status bar) or ''
 const open = new Set(), tagOpen = new Set();
 let tagsOn = false; try { tagsOn = localStorage.getItem('paper_radar_tags') === '1'; } catch (e) {}
@@ -771,11 +805,12 @@ const WEEKS = PAGE.weeks || [];  // [{week, href}] newest first
 let wkSel = WEEKS.length ? WEEKS[0].week : '';
 // primary views stay on one row; the rest live in the 📁 More Views folder
 const FILTERS = [['all','All'],['candidate','📋 Candidate'],['selected','✅ Selected'],['cite','⭐ To Cite'],
-  ['weekly','📅 Weekly Brief'],['topic','🔎 Topic Dives'],
-  ['silicon', BADGE.view],['pinned','🏛️ Anchors & Pinned'],['lineage','📈 Journal Extensions'],['archived','🗄️ Archived']];
-const TIERED = {weekly: true, topic: true};  // views with a tier-2 and a tier-3 bar
+  ['weekly','📅 Weekly Brief'],['topic','🔎 Topic Dives']].concat(PAGE.ai4ic ? [['ai4ic','🤖 AI4IC']] : []).concat([
+  ['silicon', BADGE.view],['pinned','🏛️ Anchors & Pinned'],['lineage','📈 Journal Extensions'],['archived','🗄️ Archived']]);
+const TIERED = {weekly: true, topic: true, ai4ic: true};  // views with a tier-2 and a tier-3 bar
 const VIEW_TITLE = {weekly: 'The radar\'s own papers: weekly + catch-up + pinned, by pillar, 🌍 Beyond IEEE and 🤖 AI4IC',
-  topic: 'Papers from your --topic deep-dives, one banner per dive'};
+  topic: 'Papers from your --topic deep-dives, one banner per dive',
+  ai4ic: '🤖 AI4IC: AI / LLM methods for analog & mixed-signal IC design, the rolling board + 🏛️ anchors, by engineering track'};
 // which views sit on the main bar and which in 📁 More Views, in order: the user's layout (drag & drop, or
 // ⚙️ Customize views in the folder). Shared by every device (v2.12): saved by the sync server (POST /prefs →
 // dashboard_prefs.json, also embedded in the page when it's generated) and in this browser; the newest (`t`) wins.
@@ -788,10 +823,13 @@ function normLayout(l) {
   const known = new Set(FILTERS.map(f => f[0])), seen = new Set();
   // v2.15: the old top-level pillar / 🌍 Beyond buttons moved under 📅 Weekly Brief, which takes the first one's place
   let moved = false;
-  const legacy = a => (Array.isArray(a) ? a : []).flatMap(k => /^p\d+$/.test(k) || k === 'beyond' || k === 'ai4ic' ? (moved ? [] : (moved = true, ['weekly'])) : [k]);
+  const legacy = a => (Array.isArray(a) ? a : []).flatMap(k => /^p\d+$/.test(k) || k === 'beyond' ? (moved ? [] : (moved = true, ['weekly'])) : [k]);
   const clean = a => legacy(a).filter(k => known.has(k) && !seen.has(k) && seen.add(k));
   const out = l ? {main: clean(l.main), more: clean(l.more), t: Number(l.t) || 0} : {main: [], more: [], t: 0};
-  for (const k of DEFAULT_LAYOUT.main) if (!seen.has(k)) { out.main.push(k); seen.add(k); }
+  // a view new to this layout (v3.6.0: 🤖 AI4IC) joins the main bar right after the view before it by default
+  DEFAULT_LAYOUT.main.forEach((k, i) => { if (seen.has(k)) return;
+    const prev = DEFAULT_LAYOUT.main.slice(0, i).reverse().find(x => out.main.includes(x));
+    out.main.splice(prev ? out.main.indexOf(prev) + 1 : out.main.length, 0, k); seen.add(k); });
   for (const k of DEFAULT_LAYOUT.more) if (!seen.has(k)) { out.more.push(k); seen.add(k); }
   return out;
 }
@@ -861,6 +899,8 @@ function inTier2(p, v, w, t) {
   if (v === 'weekly' && ANT[w]) return p.antique === ANT[w].key;  // 🏺 a retired pillar's whole collection
   if (v === 'weekly') return (p.core || (reviewed(p) && (p.pillar > 0 || p.beyond || p.ai4ic))) && (w === 'all' || GROUPED[w](p));
   if (v === 'topic') return t === 'all' ? p.topics.some(x => DIVE[x.slug] && !DIVE[x.slug].retired) : p.topics.some(x => x.slug === t);
+  // v3.6.0 🤖 AI4IC: the board, its 🏛️ / 📌 pins and every reviewed AI4IC paper (the pool stays out), by track
+  if (v === 'ai4ic') return p.ai4ic && (p.core || reviewed(p)) && (asel === 'all' || (p.tracks || []).includes(asel));
   return false;
 }
 // tier 3: stage (st) and ⭐ (c) are independent: a ✅ Selected + ⭐ paper shows under both Selected and Cite
@@ -881,7 +921,8 @@ function matches(p) {
     noteOf(p.doi)+' '+p.topics.map(t => DIVE[t.slug] ? DIVE[t.slug].query : '').join(' ')).toLowerCase().includes(q);
 }
 function showTopic(slug) { if (view !== 'topic') sub = 'all'; view = 'topic'; topicSel = slug; userSorted = false; menu = ''; render(); }
-function setView(k) { view = k; sub = 'all'; topicSel = 'all'; wsel = 'all'; userSorted = false; menu = ''; render(); }
+function setView(k) { view = k; sub = 'all'; topicSel = 'all'; wsel = 'all'; asel = 'all'; userSorted = false; menu = ''; render(); }
+function setA(t) { asel = t; menu = ''; render(); }  // v3.6.0: the tier-3 stage stays while switching tracks
 function setW(w) { wsel = w; menu = ''; render(); }  // the tier-3 stage stays while switching pillars
 function setSub(s) { sub = s; menu = ''; render(); }
 function toggleMenu(m) { menu = menu === m ? '' : m; render(); }
@@ -901,7 +942,8 @@ function statusBar() {
   el.style.display = '';
   const n = s => P.filter(p => inTier2(p, view, wsel, topicSel) && stageOk(p, s)).length;
   // v3.4.1: the topic picker right above shows the full dive title, so the stage row just says "Stage:"
-  const scope = view === 'weekly' ? (wsel === 'all' ? 'All Weekly' : GROUP_LABEL[wsel]) + ' · status:' : 'Stage:';
+  const scope = view === 'weekly' ? (wsel === 'all' ? 'All Weekly' : GROUP_LABEL[wsel]) + ' · status:'
+    : view === 'ai4ic' ? (asel === 'all' ? 'All AI4IC' : trackShort(asel)) + ' · status:' : 'Stage:';
   el.innerHTML = `<span class="muted tlabel">${esc(scope)}</span>` +
     SUBS.filter(([s]) => !SUB_MORE.includes(s)).map(([s, l]) =>
       `<button class="btn ${sub===s?'on':''}" ${s==='all'?'title="Everything except 🗄️ Archived"':''} onclick="setSub('${s}')">${l} <span class="muted count">${n(s)}</span></button>`).join('') +
@@ -922,6 +964,18 @@ function tier2() {
       GROUPS.map(([k, l, t]) => b(k, l, t)).join('') + weekLink() +
       (ANTIQUES.length ? folder('antpillars', ANTIQUES.map(a => [a.k, `🏺 ${esc(a.key)} <span class="muted">· retired ${a.retired_at}</span>`,
         P.filter(p => p.antique === a.key).length]), wsel, `🏺 Antiques (${ANTIQUES.length})`, 'setW', '') : '') + addPillar;
+    return;
+  }
+  if (view === 'ai4ic') {  // v3.6.0: All AI4IC · 🎛️ Sizing · 📐 Schematic · 🔄 Migration · 🧱 Layout + ⚙️ Tune ↗
+    el.style.display = '';
+    const prev = asel, n = t => { asel = t; const c = P.filter(p => inTier2(p, 'ai4ic') && stageOk(p, sub)).length; asel = prev; return c; };
+    const b = (t, label, title) => `<button class="btn ${asel===t?'on':''}" title="${escA(title)}" onclick="setA('${t}')">` +
+      `${label} <span class="muted count">${n(t)}</span></button>`;
+    const tune = PAGE.readonly ? '' : '<a class="btn newdive" href="STARTUP.html#ai4ic" target="_blank" ' +
+      'title="STARTUP.html Step 3: track weights and keywords, custom keywords, VIP authors, anchors, 🔄 Save & Refresh">⚙️ Tune AI4IC Focus ↗</a>';
+    el.innerHTML = `<span class="muted tlabel">🤖 AI4IC:</span>` + b('all', 'All AI4IC', 'The board, its 🏛️ anchors / 📌 pins and every AI4IC paper you reviewed') +
+      TRACKS.map(t => b(t.k, trackShort(t.k), t.icon + ' ' + t.label + (t.on ? '' : ' (weight 0: not scored)'))).join('') +
+      `<span class="push"></span>` + tune;
     return;
   }
   // v3.0.6: ＋ New Topic Dive ↗ opens STARTUP.html's 🔎 Topic Deep-Dive card (not on a read-only peer page)
@@ -1064,6 +1118,8 @@ function rowHtml(p) {
     const tagList = [p.pin && [p.pin, `<span class="tag">${p.pin}</span>`], p.catchup && ['⏪ catch-up', '<span class="tag">⏪ catch-up</span>'],
       p.beyond && ['🌍 Beyond', '<span class="tag">🌍 Beyond</span>'], p.ai4ic && ['🤖 AI4IC', '<span class="tag">🤖 AI4IC</span>'],
       p.preprint && ['📝 Preprint', '<span class="tag">📝 Preprint</span>'], p.lineage && ['📈 Ext.', '<span class="tag">📈 Ext.</span>'],
+      p.pubver === 'has' && ['📈 Venue version out', '<span class="tag">📈 Venue version out</span>'],
+      p.pubver === 'of' && ['📈 Published version', '<span class="tag">📈 Published version</span>'],
       p.week && [p.week, `<span class="tag">${p.week}</span>`],
       p.antique && ['🏺 ' + p.antique, `<span class="tag antique" title="${escA('Retired pillar: ' + ((ANT_BY_KEY[p.antique] || {}).name || p.antique) + (ANT_BY_KEY[p.antique] ? ' (retired ' + ANT_BY_KEY[p.antique].retired_at + ')' : ''))}">🏺 ${esc(p.antique)}</span>`],
       ...p.topics.flatMap(t => { const d = DIVE[t.slug]; if (!d) return [];
@@ -1076,17 +1132,21 @@ function rowHtml(p) {
       `<span class="tag tagpill" title="${escA(tagList.map(t => t[0]).join(' · '))}" ` +
       `onclick="event.stopPropagation();tagOpen.add('${p.doi}');render()">+${tagList.length} tag${tagList.length > 1 ? 's' : ''}</span>`;
     const note = noteOf(p.doi);  // the user's 🏷️ Tech note: always visible, even with the tags collapsed
+    // v3.6.0: an AI4IC paper's engineering tracks, always visible (like the note), click = that track's filter
+    const trk = (p.tracks || []).map(t => `<span class="tag track" title="${escA('AI4IC track: ' + (TRACK[t] ? TRACK[t].label : t) + ' (click: filter)')}" ` +
+      `onclick="event.stopPropagation();view='ai4ic';sub='all';setA('${t}')">${esc(trackShort(t))}</span>`).join('');
     const main = `<tr class="paper ${citedOf(p.doi)?'cite':''}" id="r-${CSS.escape(p.doi)}" onclick="tg('${p.doi}')">` +
       `<td class="c-date" title="${esc(p.raw_date)}">${p.date}</td><td class="c-venue">${p.venue}</td><td class="c-title"><a href="https://doi.org/${p.doi}" target="_blank" onclick="event.stopPropagation()">${esc(p.title)}</a>` +
       (note ? `<div><span class="tag notetag" title="${RO ? escA(PAGE.peer) + '&#39;s' : 'Your'} 🏷️ Tech note">🏷️ ${esc(note)}</span></div>` : '') +
-      `<div class="muted">${esc(p.authors)} ${tags}</div></td><td class="count c-score">${p.score}</td>` +
+      (p.bibup ? `<div><span class="tag bibup" title="Your ⭐ cites the arXiv preprint: the formal venue version is out (details: 📈 line)">📈 Formal venue version available for cite.bib</span></div>` : '') +
+      `<div class="muted">${esc(p.authors)} ${trk}${tags}</div></td><td class="count c-score">${p.score}</td>` +
       `<td class="c-si">${siCell(p.doi, p.silicon_auto, 'button')}</td><td class="hide-sm c-pillar">${pillarPill(p)}</td>` +
       `<td class="hide-sm muted c-key">${esc(p.key)}</td><td class="c-cur" data-cur="${p.doi}">${curButtons(p.doi)}</td></tr>`;
     const det = isOpen ? `<tr class="detail"><td colspan="8"><p class="muted">${esc(BADGE.head)}: ${siCell(p.doi, p.silicon_auto, 'button')} ` +
       `click to cycle ${BADGE.si_icon} ${esc(BADGE.si)} → ${BADGE.sim_icon} ${esc(BADGE.sim)} → automatic (${esc(p.silicon_auto)})</p>` +
       `<p class="muted noteline">🏷️ Tech note: <input class="note" data-doi="${p.doi}" value="${escA(note)}" maxlength="200" ${RO?'readonly':''} ` +
       `placeholder="Key technique / takeaway (e.g. gate-leakage PTAT, floating inverter amp)…" onkeydown="noteKey(event, this)" ` +
-      `onblur="saveNote(this)"> <span class="nstate" data-nstate="${p.doi}">${noteState(p.doi)}</span></p>${p.lineage_html}${refineLine(p)}${p.digest_html}` +
+      `onblur="saveNote(this)"> <span class="nstate" data-nstate="${p.doi}">${noteState(p.doi)}</span></p>${p.lineage_html}${p.rel_html || ''}${refineLine(p)}${p.digest_html}` +
       `<details><summary class="muted">Abstract · hits · BibTeX</summary><p>${esc(p.abstract)||'<span class=muted>No abstract.</span>'}</p>` +
       `<p class="muted">${p.hits.map(h=>'<span class=tag>'+esc(h)+'</span>').join('')}</p><pre>${esc(p.bib)}</pre></details></td></tr>` : '';
     return main + det;
@@ -1140,6 +1200,8 @@ def write_dashboard(store, cfg, path, peers=()):
             "marks": {r["doi"]: r["mark"] for r in recs}, "bib": {r["doi"]: r["bib"] for r in recs},
             "notes": {r["doi"]: r["note"] for r in recs if r["note"]},
             "ai4ic": bool((cfg.get("ai4ic") or {}).get("enabled")) or any(r["ai4ic"] for r in recs),  # v3.5.0 tier 2
+            "ai4ic_tracks": [{"k": t["k"], "icon": t["icon"], "label": t["label"], "short": t["short"], "on": bool(t["weight"])}  # v3.6.0
+                             for t in ai4ic.tracks_of(cfg)],
             "claude_health": claude_health_view(store, cfg),  # v3.5.1 🟡 SYNC · AI login expired
             "pillars": [{"k": f"p{i}", "n": i, "short": catalog.pillar_short(i, n), "name": f"Pillar {i}: {n}"}  # tier 2 of 📅 Weekly Brief
                         for i, n in enumerate(cfg.get("pillars") or [], 1)],

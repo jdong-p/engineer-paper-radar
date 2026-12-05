@@ -1,4 +1,4 @@
-# 📡 Engineer Paper Radar (v3.5.3)
+# 📡 Engineer Paper Radar (v3.7.0)
 
 **A free, local radar for new engineering and science papers, tuned to your own research.**
 
@@ -31,8 +31,36 @@ bioRxiv / medRxiv）** 以及 **化学与材料**。纯 Python 标准库：无�
 `STARTUP.html` 配置和运行，用 `DASHBOARD.html` 阅读和标记。`config.json`、数据库和 `output/` 只在你的电脑上，不进 Git。
 团队可选用私有数据仓库共享干净语料和各自的标记。每周五：07:00 拉取并在本地生成周报，上午整理，12:00 上传。
 
-## ✨ What's new in v3.5.3
-*v3.5.3 亮点*
+## ✨ What's new in v3.7.0
+*v3.7.0 亮点*
+
+1. **🎯 AI4IC Engineering Focus Tracks & its own Tier-1 view (v3.6.0):** the 🤖 AI4IC board now ranks papers by
+   four engineering tracks, **🎛️ Sizing**, **📐 Schematic**, **🔄 Migration** and **🧱 Layout**
+   (`config.json` → `ai4ic.tracks`, generic keyword lists shipped). A matched track adds its weight (0–10) once, +2
+   when a keyword is in the title, and tags the paper. Also `ai4ic.custom_keywords` (`[phrase, weight −20…20]`),
+   `ai4ic.vip_authors` (+`vip_boost`), `ai4ic.anchors` (DOIs or arXiv ids, pinned as 🏛️ outside the board quota) and
+   a separate AI4IC taste model trained by your ✅ / ⭐ / 📌 / 🗄️ marks on AI4IC papers. The dual-key gate (AI
+   method AND IC-design task) is unchanged: these settings only rank what passed. `DASHBOARD.html` has a **🤖 AI4IC**
+   view after 🔎 Topic Dives (All AI4IC / 🎛️ / 📐 / 🔄 / 🧱 with counts, then the stage bar) and track badges on
+   every AI4IC row. `STARTUP.html` Step 3 edits tracks, keywords, VIPs and anchors, and **🔄 Save & Refresh AI4IC
+   Board** re-ranks at 0 tokens (`--ai4ic-refresh`). `python briefing.py --add 2401.12345 --ai4ic [--cite]` pins a
+   paper (bare arXiv ids work; the arXiv API is the fallback when OpenAlex doesn't know a preprint).\
+   🤖 AI4IC 看板新增四个工程方向（尺寸优化、原理图、工艺迁移、版图），按权重排序并在面板上显示徽章和筛选；可设自定义关键词、
+   VIP 作者、锚点论文（arXiv 号即可）和独立的偏好模型。面板新增 🤖 AI4IC 一级视图，STARTUP.html 第 3 步可一键重新排序。
+2. **🧬 AI4IC academic lineage & citation tracking (v3.7.0):** 0 IEEE calls. OpenAlex fills references, cited-by
+   counts and "key prior work" for AI4IC papers. When an arXiv preprint you keep (on the board, pinned, ✅ or ⭐)
+   is later published at a venue (TCAD, DAC, ICCAD, DATE, NeurIPS, ICLR, ICML …), the radar links the two (store
+   first, then one OpenAlex title search per preprint at most every 30 days), shows the venue version on the board
+   instead of hiding it, and its digest gets a **📈 Preprint → Venue Delta** bullet (new PDK, post-layout or silicon
+   results). A ⭐ preprint with a venue version gets a **📈 Formal venue version available for cite.bib** badge and a
+   comment line before its `@misc` entry. A paper citing one of your anchors or ✅ / ⭐ AI4IC papers gets
+   **+4 (`cites_ai4ic_anchor`)**, and report cards and dashboard details show its relations ("builds on … in your
+   corpus", shared references, key prior work). `python briefing.py --ai4ic-lineage` runs it now; the daily run does
+   it automatically.\
+   AI4IC 学术谱系：OpenAlex 补全参考文献和被引；你关注的 arXiv 预印本正式发表后自动关联，摘要增加“预印本 → 正式版”差异，
+   ⭐ 引用的预印本提示改用正式版 BibTeX；引用你锚点论文的新论文 +4 分，并显示引用关系。
+
+Earlier v3.4.4–v3.5.3 highlights: *v3.4.4–v3.5.3 亮点：*
 
 1. **🔒 Locked core concepts & Sonnet planning for Topic Deep-Dives (v3.4.4):** in `STARTUP.html` Step 4,
    **✨ AI (Sonnet)** concept planning is the default whenever Claude is on (the 🪄 0-token planner runs when AI is
@@ -969,7 +997,15 @@ daily over `lookback_days`, the whole `pool_days` every `pool_refresh_days`), Op
 method and an IC-design task; `exclude_digital` drops digital-only work. SPICE, a PDK / process node, silicon, open
 code and benchmarks rank a paper higher, and the best `board_size` (10) stay on the board. Each card's digest ends
 with a **System & Workflow Takeaway** written for `takeaway_target` (leave it empty for a generic analog-designer
-workflow). `python briefing.py --ai4ic-scan` refills the board now and writes `AI4IC_BOARD.md`. With `"share": false`
+workflow). `python briefing.py --ai4ic-scan` refills the board now and writes `AI4IC_BOARD.md`.
+
+Since v3.6.0 the board is ranked by four **Engineering Focus Tracks** (`ai4ic.tracks`: 🎛️ sizing, 📐 schematic,
+🔄 migration, 🧱 layout, each `{"weight": 0–10, "keywords": [...]}`), `custom_keywords`, `vip_authors` /
+`vip_boost`, `anchors` (🏛️ pinned outside `board_size`) and its own taste model; the dashboard has a 🤖 AI4IC view
+with one filter per track. Since v3.7.0 (`--ai4ic-lineage`, also in the daily run) OpenAlex adds references and key
+prior work, an arXiv preprint you keep is linked to its later venue version (📈 Preprint → Venue Delta, a cite.bib
+hint for ⭐ preprints), and a paper citing an anchor or a ✅ / ⭐ AI4IC paper gets +4 `cites_ai4ic_anchor`. With
+`"share": false`
 (default) unselected, uncited arXiv and non-IEEE AI4IC papers never enter the share database or `peers/<you>.json`;
 AI4IC papers that are shared travel as ordinary IEEE-group papers.
 
@@ -1381,6 +1417,9 @@ python briefing.py --adopt-external                     # later: take the ones t
 | `python briefing.py --refine DOI` | ✨ AI Refine: one full Claude digest for this paper now |
 | `python briefing.py --check-claude` | One tiny Claude test call; if it works, upgrade the 🧮 fallback drafts to full digests |
 | `python briefing.py --ai4ic-scan` | 🤖 AI4IC board now: rescan the store, search arXiv / OpenAlex, refill and digest the board, write `AI4IC_BOARD.md` |
+| `python briefing.py --ai4ic-refresh` | 🤖 AI4IC: re-score with the tracks / keywords / VIPs, pin `ai4ic.anchors`, re-rank the board (0 tokens, no search) |
+| `python briefing.py --ai4ic-lineage` | 🤖 AI4IC: OpenAlex references / key prior work, citation trail, arXiv preprint → venue links, then the refresh (0 IEEE calls) |
+| `python briefing.py --add <DOI or arXiv id> --ai4ic [--cite]` | Pin a paper on the 🤖 AI4IC board (e.g. `2401.12345`) |
 | `python briefing.py --draft-eval` | 0 tokens, changes nothing: the 🧮 drafts compared with your stored Claude digests (accuracy, routing, token estimate) |
 | `--dry-run` | Work on a copy of the store, write to `output/_archive/_dryrun/` |
 
@@ -1407,7 +1446,7 @@ python briefing.py --adopt-external                     # later: take the ones t
 | `venues.py` | 📚 Watched venues: the Quick-Pick Catalog, the venue / pattern checks, the live Crossref + OpenAlex check |
 | `data_repo.py` | Private shared data repos: clone, pull, sync, peer overlays (`peers/<id>.json`), `read_repos` |
 | `arxiv_source.py` | The optional arXiv feed (`config.json` → `arxiv`), also used by the 🤖 AI4IC board |
-| `ai4ic.py` | 🤖 AI4IC rolling board (`config.json` → `ai4ic`, `--ai4ic-scan`; v3.5.0) |
+| `ai4ic.py` | 🤖 AI4IC rolling board (`config.json` → `ai4ic`, `--ai4ic-scan`; v3.5.0; Engineering Focus Tracks, anchors and the citation trail since v3.6.0–v3.7.0) |
 | `claude_health.py` | Claude sign-in / call health, the 🟡 SYNC alert and the draft-upgrade backlog (v3.5.1) |
 | `catalog.py`, `html_renderer.py`, `curation.py` | Master table, BibTeX, dashboard, ✅/⭐/🗄️ marks |
 | `store.py`, `paths.py`, `env_guard.py` | Paper store, output paths (`./output`), portable mode |
@@ -1512,7 +1551,7 @@ If Engineer Paper Radar helps your research, please cite it. GitHub's **"Cite th
   author    = {jdong-p},
   title     = {{Engineer Paper Radar: Automated Literature Intelligence, Verification Filtering, and Federated Curation}},
   year      = {2026},
-  version   = {3.5.3},
+  version   = {3.7.0},
   url       = {https://github.com/jdong-p/engineer-paper-radar},
   license   = {MIT},
   note      = {Contributors: Daidingxx}

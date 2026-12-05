@@ -19,6 +19,14 @@ exclude_digital drops RTL / Verilog / logic synthesis / SAT / SRAM / CIM / accel
 analog / transistor / SPICE / schematic / custom-layout cue is present.
 Rigour (score()): gate strength + SPICE +2, PDK / process node +2, silicon +2, open code / weights +2,
 benchmark (Pass@k …) +1. No simulation_only penalty: almost every AI4IC paper is simulation-based by design.
+
+v3.6.0, on top of the unchanged gate (score() only ranks papers that passed it):
+  Engineering Focus Tracks (config.json ai4ic.tracks; TRACKS = the defaults): 🎛️ sizing, 📐 schematic,
+  🔄 migration, 🧱 layout. A matched track adds its weight (0 = off, 0–10) once, +2 when one of its keywords is in
+  the title, and records 'track:<key>' in hits (DASHBOARD.html badges and the Tier-2 track filter).
+  custom_keywords [[kw, w], …] (−20…20, once each), vip_authors (+vip_boost, fetcher.vip_match), the AI4IC taste
+  model (scorer.ai4ic_taste: −2…+4 once ≥ 4 positive and ≥ 4 negative AI4IC marks exist) and anchors
+  (pins.sync_anchors: 🏛️ pinned on the board, outside the board_size quota).
 """
 
 from __future__ import annotations
@@ -31,7 +39,7 @@ from datetime import date, timedelta
 
 import fetcher
 
-GATE_VER = "ai4ic-gate-v3.1"
+GATE_VER = "ai4ic-gate-v3.1"  # the gate itself is unchanged in v3.6.0 (score() ranks)
 SUFFIX = r"(?:-(?:based|driven|powered|assisted|guided|enabled|aided|generated|empowered|in-the-loop))?"
 CASE_KEEP = {"SLM", "GNN", "GNNs", "GPT", "RAG", "PEX", "PDK", "EDA", "DRC", "CIM", "PIM", "NPU", "RL", "LLM", "LLMs",
              "RTL", "HLS", "SRAM", "OTA", "LDO", "ADC", "PLL", "VCO", "AMS", "RF", "FPGA", "NoC", "MAC"}
@@ -81,6 +89,34 @@ DEFAULTS = {
     "title_analog_cues": ["analog", "analogue", "mixed-signal", "AMS", "RF", "SPICE", "schematic", "op-amp", "OTA",
                           "amplifier", "LDO", "ADC", "PLL", "custom layout"],
 }
+# v3.6.0 Engineering Focus Tracks: key → (icon, label, default weight, keywords); config.json ai4ic.tracks overrides
+# a track's weight and / or its whole keyword list
+TRACKS = {
+    "sizing": ("🎛️", "Sizing & Optimization", 5,
+               ["transistor sizing", "circuit sizing", "analog sizing", "device sizing", "sizing optimizer",
+                "parameter optimization", "operating point", "gm/Id", "PVT", "Bayesian optimization", "surrogate model",
+                "active learning", "iterating on circuits", "closed-loop sizing"]),
+    "schematic": ("📐", "Schematic & Netlist", 5,
+                  ["schematic generation", "schematic drawing", "netlist-to-schematic", "circuit schematic", "subcircuit",
+                   "subgraph isomorphism", "graph isomorphism", "motif", "topology synthesis", "topology generation",
+                   "topology understanding", "circuit topology"]),
+    "migration": ("🔄", "Process Migration", 5,
+                  ["process migration", "technology migration", "design migration", "layout migration", "circuit porting",
+                   "retargeting", "cross-PDK", "cross-technology", "technology scaling", "node scaling",
+                   "zero-shot transfer", "transfer learning"]),
+    "layout": ("🧱", "Layout & PEX", 4,
+               ["analog layout", "custom layout", "layout generation", "layout automation", "PCell", "SKILL", "Layout XL",
+                "common-centroid", "symmetry constraint", "placement and routing", "floorplanning",
+                "parasitic extraction", "PEX", "post-layout", "DRC", "LVS"]),
+}
+TRACK_SHORT = {"sizing": "Sizing", "schematic": "Schematic", "migration": "Migration", "layout": "Layout"}
+TITLE_TRACK_BONUS = 2
+CITES_CORE_PTS = 4  # v3.7.0 citation trail: a paper whose references cite a core AI4IC paper (anchor / ✅ / ⭐)
+# v3.7.0: ref keys (doi:… / oa:W…) of the core AI4IC papers → their short titles, loaded by core_refs()
+CORE = {"keys": {}, "loaded": False}
+ARXIV_ID_RX = re.compile(r"(?i)^(?:arxiv:\s*|https?://(?:www\.)?arxiv\.org/(?:abs|pdf)/|10\.48550/arxiv\.)?"
+                         r"(\d{4}\.\d{4,5})(?:v\d+)?(?:\.pdf)?/?$")
+DOI_RX = re.compile(r"^10\.\d{4,9}/[^\s\"<>]+$")
 RX_SPICE = re.compile(r"(?i)\b(ng)?spice\b|\bspectre\b|\bhspice\b|\bcadence\b")
 RX_PDK = re.compile(r"(?i)\bPDKs?\b|\b\d{1,3}\s?-?\s?nm\b|\bsky ?130\b|\bgf ?180\b|\bfreepdk|\btsmc\b|\bbsim|\bfinfet\b")
 RX_SILICON = re.compile(r"(?i)\bfabricated\b|\btaped[- ]out\b|\bsilicon[- ](measurement|measured|validat\w*|"
@@ -95,6 +131,31 @@ _RX = {}
 
 def cfg_of(cfg):
     return {**DEFAULTS, **(cfg.get("ai4ic") or {})}
+
+
+def tracks_of(cfg):
+    """v3.6.0: [{k, icon, label, weight, keywords}] in TRACKS order, config.json ai4ic.tracks laid over the defaults."""
+    own = (cfg.get("ai4ic") or {}).get("tracks") or {}
+    out = []
+    for k, (icon, label, w, kws) in TRACKS.items():
+        o = own.get(k) if isinstance(own.get(k), dict) else {}
+        out.append({"k": k, "icon": icon, "label": label, "short": TRACK_SHORT[k], "weight": o.get("weight", w),
+                    "keywords": list(o["keywords"]) if isinstance(o.get("keywords"), list) else list(kws)})
+    return out
+
+
+def norm_id(x):
+    """v3.6.0: an arXiv id in any form ('2401.12345', 'arXiv:2401.12345v2', an arxiv.org/abs or /pdf URL,
+    '10.48550/arXiv.2401.12345') → '10.48550/arxiv.2401.12345'; a DOI (or doi.org URL) → lower case; else None."""
+    x = re.sub(r"(?i)^https?://(dx\.)?doi\.org/", "", str(x or "").strip()).strip().rstrip(".,;")
+    m = ARXIV_ID_RX.match(x)
+    if m:
+        return f"10.48550/arxiv.{m[1]}"
+    return x.lower() if DOI_RX.match(x) else None
+
+
+def anchors_of(cfg):
+    return [d for d in (norm_id(x) for x in (cfg.get("ai4ic") or {}).get("anchors") or []) if d]
 
 
 def enabled(cfg):
@@ -112,6 +173,24 @@ def _rx(kw):
 
 def hits(kws, text):
     return [k for k in kws if _rx(k).search(text)]
+
+
+_TRX = {}
+
+
+def _trx(kw):
+    """v3.6.0, tracks and custom keywords: like _rx, and the phrase may sit inside a hyphenated compound
+    ('cross-technology-node transfer', 'DRC-clean', 'PVT-aware', 'multi-PVT')."""
+    r = _TRX.get(kw)
+    if r is None:
+        body = r"[\s-]".join(re.escape(w) for w in re.split(r"[\s-]+", kw))
+        flags = 0 if kw in CASE_KEEP or (kw.isupper() and len(kw) <= 6) else re.I
+        r = _TRX[kw] = re.compile(rf"(?<!\w){body}(?:e?s)?(?!\w)", flags)
+    return r
+
+
+def thits(kws, text):
+    return [k for k in kws if _trx(k).search(text)]
 
 
 # Key-2 terms that only say "this is about IC design" (one concept between them); the weak-AI route needs a
@@ -177,10 +256,12 @@ def gate(p, cfg):
     return ok, why, k1s or k1w, k2s or k2w
 
 
-def score(p, cfg):
-    """(passed, score, hits): gate strength + rigour bonuses; no simulation_only penalty (v3.5.0)."""
-    ok, _, k1, k2 = gate(p, cfg)
-    if not ok:
+def score(p, cfg, force=False):
+    """(passed, score, hits): gate strength + rigour bonuses; no simulation_only penalty (v3.5.0); v3.6.0: + the
+    Engineering Focus Tracks, custom keywords, VIP authors and the AI4IC taste model. force=True scores a paper the
+    gate turns away (an anchor or a --add --ai4ic pin), with 'gate:off' in its hits."""
+    ok, why, k1, k2 = gate(p, cfg)
+    if not ok and not force:
         return False, 0, []
     c = cfg_of(cfg)
     t, txt = p.get("title") or "", f"{p.get('title') or ''} {p.get('abstract') or ''}"
@@ -195,7 +276,96 @@ def score(p, cfg):
                            (RX_CODE, "open code/weights", 2), (RX_BENCH, "benchmark", 1)):
         if rx.search(txt):
             s, h = s + pts, h + [f"rigour:{label}+{pts}"]
-    return True, s, h
+    s, h = _focus(p, cfg, t, txt, s, h)
+    return True, s, h if ok else ["gate:off"] + h
+
+
+def _num(v, lo, hi, default):
+    return max(lo, min(hi, v)) if isinstance(v, (int, float)) and not isinstance(v, bool) else default
+
+
+def _focus(p, cfg, t, txt, s, h):
+    """v3.6.0: tracks (weight once + title bonus), custom keywords, VIP authors, the AI4IC taste model."""
+    a = cfg.get("ai4ic") or {}
+    tracks = []
+    for tr in tracks_of(cfg):
+        w = _num(tr["weight"], 0, 10, 0)
+        if not w or not thits(tr["keywords"], txt):
+            continue
+        s, tracks = s + w, tracks + [f"track:{tr['k']}"]
+        if thits(tr["keywords"], t):
+            s, h = s + TITLE_TRACK_BONUS, h + [f"title:{tr['k']}+{TITLE_TRACK_BONUS}"]
+    core = {k: v for k, v in CORE["keys"].items() if k not in _own_keys(p)}  # v3.7.0 citation trail
+    cited_core = sorted({core[r] for r in p.get("refs") or [] if r in core})
+    if cited_core:
+        s, tracks = s + CITES_CORE_PTS, tracks + [f"cites_ai4ic_anchor+{CITES_CORE_PTS}"]
+    h = tracks + h  # the track tags first: _record keeps only the first 10 hits
+    for it in a.get("custom_keywords") or []:
+        if isinstance(it, (list, tuple)) and len(it) == 2 and isinstance(it[0], str) and it[0].strip():
+            w = _num(it[1], -20, 20, 0)
+            if w and _trx(it[0].strip()).search(txt):
+                s, h = s + w, h + [f"kw:{it[0].strip()}{w:+g}"]
+    vips = a.get("vip_authors") or []
+    if vips:
+        vh = fetcher.vip_match(p.get("authors") or [], vips)
+        if vh:
+            b = _num(a.get("vip_boost", 3), 0, 10, 3)
+            s, h = s + b, h + [f"vip:{vh[0]}+{b:g}"]
+    try:
+        import scorer
+        ts = scorer.ai4ic_taste(p)
+    except Exception:
+        ts = 0
+    if ts:
+        s, h = s + ts, h + [f"taste:{ts:+d}"]
+    return s, h
+
+
+def _own_keys(p):
+    return {f"doi:{p['doi']}"} | ({f"oa:{p['oa_id']}"} if p.get("oa_id") else set())
+
+
+def core_refs(cfg, store, log=print, online=True):
+    """v3.7.0 citation trail: the core AI4IC papers (config.json ai4ic.anchors + ✅ Selected / ⭐ Cited AI4IC papers)
+    as ref keys doi:… and oa:W… (the OpenAlex id from the store row, else one cached OpenAlex lookup, meta
+    'ai4ic_core_oa'; 0 IEEE calls). Sets CORE for score(); returns the number of core papers."""
+    dois = {d for d in (norm_id(a) for a in anchors_of(cfg)) if d}
+    dois |= {p["doi"] for p in store.where("grp='ai4ic' AND (user_mark='selected' OR cited=1)")}
+    keys, cached = {}, store.meta("ai4ic_core_oa") or {}
+    rows = {d: store.get(d) for d in dois}
+    todo = [d for d in dois if not (rows[d] or {}).get("oa_id") and d not in cached]
+    if todo and online:
+        try:
+            q = urllib.parse.urlencode({"filter": "doi:" + "|".join(todo[:40]), "select": "id,doi",
+                                        "mailto": cfg["contact_email"]})
+            for r in json.loads(fetcher._get(f"https://api.openalex.org/works?{q}", cfg))["results"]:
+                cached[r["doi"].replace("https://doi.org/", "").lower()] = r["id"].rsplit("/", 1)[-1]
+            cached.update({d: cached.get(d) or "" for d in todo})  # '' = not in OpenAlex (yet): no retry each run
+            store.meta("ai4ic_core_oa", cached)
+        except Exception as e:
+            log(f"  [ai4ic/core] {e}")
+    for d in dois:
+        t = ((rows[d] or {}).get("title") or d)[:60]
+        keys[f"doi:{d}"] = t
+        oa = (rows[d] or {}).get("oa_id") or cached.get(d)
+        if oa:
+            keys[f"oa:{oa}"] = t
+    CORE.update(keys=keys, loaded=True)
+    return len(dois)
+
+
+def _ensure_core(cfg, store):
+    if not CORE["loaded"]:
+        try:
+            core_refs(cfg, store, online=False)
+        except Exception:
+            CORE["loaded"] = True
+
+
+def cites_core(p):
+    """The short titles of the core AI4IC papers that p's references cite (dashboard / report trail notes)."""
+    core = {k: v for k, v in CORE["keys"].items() if k not in _own_keys(p)}
+    return sorted({core[r] for r in p.get("refs") or [] if r in core})
 
 
 # ---------- sources ----------
@@ -324,6 +494,7 @@ def route(p, cfg, store):
     """fetcher.collect: an IEEE paper that missed the pillar gate but passes the AI4IC gate → the pool."""
     if not enabled(cfg):
         return False
+    _ensure_core(cfg, store)
     ok, s, h = score(p, cfg)
     if ok:
         store.update(p["doi"], {"grp": "ai4ic", "status": "pool", "score": s, "hits": h})
@@ -336,6 +507,7 @@ def collect(cfg, store, today, log=print, force_pool=False):
     if not enabled(cfg):
         return {}
     c = cfg_of(cfg)
+    core_refs(cfg, store, log)  # v3.7.0 citation trail
     st = {"scan": scan_store(cfg, store, today, log)}
     last = store.meta("ai4ic_pool_searched")
     pool_due = force_pool or not last or (today - date.fromisoformat(last)).days >= c.get("pool_refresh_days", 7)
@@ -353,10 +525,12 @@ def collect(cfg, store, today, log=print, force_pool=False):
 
 
 def rescore(cfg, store, log=print):
-    """--rescore: re-gate every AI4IC row (a row that no longer passes stays, ranked 0, off the board)."""
+    """--rescore: re-gate every AI4IC row (a row that no longer passes stays, ranked 0, off the board). A 🏛️ / 📌 pin
+    keeps its gate-free score (force), so a pinned paper never drops to 0."""
+    core_refs(cfg, store, log, online=False)  # v3.7.0: ✅ / ⭐ marks change the citation trail
     n = 0
     for p in store.where("grp='ai4ic'"):
-        ok, s, h = score(p, cfg)
+        ok, s, h = score(p, cfg, force=bool(p.get("pin")))
         s = s if ok else 0
         if (s, h) != (p.get("score"), p.get("hits")):
             store.update(p["doi"], {"score": s, "hits": h}, commit=False)
@@ -365,11 +539,20 @@ def rescore(cfg, store, log=print):
     return n
 
 
-def replenish(cfg, store, week, log=print):
+def replenish(cfg, store, week, log=print, rerank=False):
     """Keep board_size undocumented AI4IC papers on the board: the best 'pool' papers (score, then newest)
-    become this week's candidates. Returns how many were promoted."""
+    become this week's candidates. Returns how many were promoted. v3.6.0 rerank=True (🔄 Save & Refresh AI4IC
+    Board): this week's untouched candidates (no mark, ⭐, note) go back to the pool first, so the board is the
+    best board_size by the current tracks / weights; reported papers of finalized weeks stay."""
     if not enabled(cfg):
         return 0
+    if rerank:
+        back = store.where("grp='ai4ic' AND status='candidate' AND pin IS NULL AND COALESCE(user_mark,'normal')='normal' "
+                           "AND COALESCE(cited,0)=0 AND COALESCE(user_note,'')=''")
+        for p in back:
+            store.update(p["doi"], {"status": "pool"}, commit=False)
+        store.db.commit()
+        before = {p["doi"] for p in back}
     open_ = store.where("grp='ai4ic' AND status IN ('candidate','reported') AND COALESCE(user_mark,'normal')='normal' "
                         "AND COALESCE(cited,0)=0")
     need = cfg_of(cfg).get("board_size", 10) - len(open_)
@@ -380,7 +563,7 @@ def replenish(cfg, store, week, log=print):
     pool.sort(key=lambda p: str(p.get("published") or ""), reverse=True)
     pool.sort(key=lambda p: -(p["score"] or 0))
     # one card per work: a title already shown (any mark) is skipped, and a venue version beats its arXiv preprint
-    shown = {_title_key(p["title"]) for p in board(store)}
+    shown = {_title_key(p["title"]) for p in board(store) + pinned(store)}
     venue_titles = {_title_key(p["title"]) for p in pool if not p["doi"].startswith("10.48550/")}
     picked = []
     for p in pool:
@@ -389,14 +572,28 @@ def replenish(cfg, store, week, log=print):
             continue
         shown.add(k)
         picked.append(p)
-        store.update(p["doi"], {"status": "candidate", "week": week})
+        store.update(p["doi"], {"status": "candidate", "week": week if not rerank or p["doi"] not in before else p.get("week") or week})
         log(f"  AI4IC board +1: {p['venue']} {p['published']} ({p['score']}) {p['title'][:70]}")
+    if rerank:
+        new = [p for p in picked if p["doi"] not in before]
+        log(f"  AI4IC re-rank: {len(picked) - len(new)} kept, {len(new)} new, {len(before) - (len(picked) - len(new))} back to the pool")
+        return len(new)
     return len(picked)
 
 
 def board(store, cfg=None):
     """The board as shown: candidates / reported, whatever their mark (callers split by mark)."""
     return store.where("grp='ai4ic' AND status IN ('candidate','reported')")
+
+
+def pinned(store):
+    """v3.6.0: 🏛️ / 📌 AI4IC papers (ai4ic.anchors, --add --ai4ic): on the board's view, outside its quota."""
+    return store.where("grp='ai4ic' AND pin IS NOT NULL")
+
+
+def track_tags(hits_):
+    """'track:sizing' hits → ['sizing', …] (DASHBOARD.html badges, Tier-2 filter, weekly report)."""
+    return [h_[6:] for h_ in hits_ or [] if isinstance(h_, str) and h_.startswith("track:")]
 
 
 def takeaway_target(cfg):

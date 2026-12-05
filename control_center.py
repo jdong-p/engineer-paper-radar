@@ -100,7 +100,7 @@ GIT_TIMEOUT = 4        # s: one git ls-remote; a slow or offline network never h
 DEPLOYMENTS = ("local", "mesh_lan")  # 🏢 enterprise is only an easter egg in STARTUP.html
 HOST_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,99}$")
 ARXIV_KEYS = ("enabled", "share", "queries", "categories", "must_all", "exclude_any")
-AI4IC_INTS = {"board_size": (1, 30), "pool_days": (30, 1095)}  # v3.5.0
+AI4IC_INTS = {"board_size": (1, 30), "pool_days": (30, 1095), "vip_boost": (0, 10)}  # v3.5.0 (v3.6.0: vip_boost)
 STARTER_ONLY = {"arxiv"}  # the Minisforum radar edits pillars too (v3.3.1: all of them, P1–P4 included)
 
 
@@ -256,11 +256,68 @@ def editable(cfg):
 
 def ai4ic_cfg(cfg):
     """v3.5.0: the STARTUP.html-editable part of config.json "ai4ic" (venue regexes and gate lists stay in the file)."""
+    import ai4ic
     a = cfg.get("ai4ic") or {}
     return {"enabled": bool(a.get("enabled")), "exclude_digital": a.get("exclude_digital", True) is not False,
             "board_size": int(a.get("board_size", 10)), "pool_days": int(a.get("pool_days", 365)),
             "takeaway_target": str(a.get("takeaway_target") or ""),
-            "categories": list((a.get("arxiv") or {}).get("categories") or [])}
+            "categories": list((a.get("arxiv") or {}).get("categories") or []),
+            # v3.6.0: the Engineering Focus Tracks, custom keywords, VIP authors and anchors
+            "tracks": ai4ic.tracks_of(cfg),
+            "custom_keywords": [[str(k), w] for k, w in (x for x in a.get("custom_keywords") or []
+                                                          if isinstance(x, (list, tuple)) and len(x) == 2)],
+            "vip_authors": [str(x) for x in a.get("vip_authors") or []], "vip_boost": a.get("vip_boost", 3),
+            "anchors": [str(x) for x in a.get("anchors") or []]}
+
+
+def _ai4ic_tracks(v):
+    """v3.6.0: ai4ic.tracks from the page: {key: {weight 0–10, keywords}} (or a list of {k, weight, keywords})."""
+    import ai4ic
+    items = [(x.get("k"), x) for x in v if isinstance(x, dict)] if isinstance(v, list) else \
+        list(v.items()) if isinstance(v, dict) else None
+    if items is None:
+        raise ValueError("ai4ic.tracks: expected an object")
+    out = {}
+    for k, t in items:
+        if k not in ai4ic.TRACKS or not isinstance(t, dict):
+            raise ValueError(f"ai4ic.tracks: unknown track {str(k)[:20]!r} (one of {', '.join(ai4ic.TRACKS)})")
+        w = t.get("weight", ai4ic.TRACKS[k][2])
+        if isinstance(w, bool) or not isinstance(w, (int, float)) or not 0 <= w <= 10 or int(w) != w:
+            raise ValueError(f"ai4ic.tracks.{k}.weight: a whole number from 0 (off) to 10")
+        out[k] = {"weight": int(w), "keywords": _texts(t.get("keywords", list(ai4ic.TRACKS[k][3])),
+                                                         f"ai4ic.tracks.{k}.keywords", maxn=60, maxlen=80)}
+    return out
+
+
+def _ai4ic_custom(v):
+    """v3.6.0: ai4ic.custom_keywords [[keyword, weight −20…20], …] (≤ 100, no duplicates)."""
+    if not isinstance(v, list) or len(v) > 100:
+        raise ValueError("ai4ic.custom_keywords: a list of at most 100 [keyword, weight] pairs")
+    out, seen = [], set()
+    for x in v:
+        if not (isinstance(x, (list, tuple)) and len(x) == 2):
+            raise ValueError("ai4ic.custom_keywords: each entry is [keyword, weight]")
+        k, w = (_texts([x[0]], "ai4ic.custom_keywords", maxn=1, maxlen=80) or [""])[0], x[1]
+        if isinstance(w, bool) or not isinstance(w, (int, float)) or not -20 <= w <= 20:
+            raise ValueError(f"ai4ic.custom_keywords: the weight of {k!r} is a number from −20 to 20")
+        if k.lower() in seen:
+            raise ValueError(f"ai4ic.custom_keywords: {k!r} twice")
+        seen.add(k.lower())
+        out.append([k, int(w) if int(w) == w else w])
+    return out
+
+
+def _ai4ic_anchors(v):
+    """v3.6.0: ai4ic.anchors: DOIs or arXiv ids (2401.12345, arXiv:…, arxiv.org/abs/…) → normalized DOIs."""
+    import ai4ic
+    out = []
+    for x in _texts(v, "ai4ic.anchors", maxn=50, maxlen=200):
+        d = ai4ic.norm_id(x)
+        if not d:
+            raise ValueError(f"ai4ic.anchors: {x[:40]!r} is not a DOI (10.xxxx/…) or an arXiv id (2401.12345)")
+        if d not in out:
+            out.append(d)
+    return out
 
 
 def _texts(v, what, maxn=2000, maxlen=300, dedupe=True, allow_empty=False):
@@ -539,6 +596,14 @@ def validate(upd, cfg):
                             raise ValueError(f"ai4ic.categories: not an arXiv category: {', '.join(bad[:3])}")
                         return c
                     put(["ai4ic", "arxiv", "categories"], ai_cats)
+                elif kk == "tracks":  # v3.6.0 Engineering Focus Tracks
+                    put(["ai4ic", kk], lambda vv=vv: _ai4ic_tracks(vv))
+                elif kk == "custom_keywords":
+                    put(["ai4ic", kk], lambda vv=vv: _ai4ic_custom(vv))
+                elif kk == "vip_authors":
+                    put(["ai4ic", kk], lambda vv=vv: _texts(vv, "ai4ic.vip_authors", maxn=100, maxlen=80))
+                elif kk == "anchors":
+                    put(["ai4ic", kk], lambda vv=vv: _ai4ic_anchors(vv))
                 else:
                     errs.append(f"ai4ic.{kk}: not editable here")
         elif k == "venues":  # v3.3.0: the whole list, every entry through venues.check_venue (regex guard included)
@@ -865,9 +930,26 @@ def store_status(cfg):
             out["notes"] = one("SELECT COUNT(*) FROM papers WHERE TRIM(COALESCE(user_note,''))<>''")
         if {"user_mark", "cited", "pin"} <= cols:  # the taste model's training examples (scorer.py)
             import scorer
-            out["taste_pos"] = one(f"SELECT COUNT(*) FROM papers WHERE {scorer.POS_SQL}")
-            out["taste_neg"] = one(f"SELECT COUNT(*) FROM papers WHERE {scorer.NEG_SQL}")
-            out["taste_implicit"] = one(f"SELECT COUNT(*) FROM papers WHERE {scorer.IMPLICIT_SQL}")
+            na = f"AND {scorer.NOT_AI}" if "grp" in cols else ""  # v3.6.0: AI4IC marks train their own model
+            out["taste_pos"] = one(f"SELECT COUNT(*) FROM papers WHERE ({scorer.POS_SQL}) {na}")
+            out["taste_neg"] = one(f"SELECT COUNT(*) FROM papers WHERE ({scorer.NEG_SQL}) {na}")
+            out["taste_implicit"] = one(f"SELECT COUNT(*) FROM papers WHERE ({scorer.IMPLICIT_SQL}) {na}")
+            if "grp" in cols:  # v3.6.0 🤖 AI4IC: board, pins, pool and its own taste examples
+                ai = scorer.AI
+                out["ai4ic"] = {"board": one(f"SELECT COUNT(*) FROM papers WHERE {ai} AND status IN ('candidate','reported') "
+                                             "AND COALESCE(user_mark,'normal')='normal' AND COALESCE(cited,0)=0"),
+                                "pinned": one(f"SELECT COUNT(*) FROM papers WHERE {ai} AND pin IS NOT NULL"),
+                                "pool": one(f"SELECT COUNT(*) FROM papers WHERE {ai} AND status='pool'"),
+                                "taste_pos": one(f"SELECT COUNT(*) FROM papers WHERE ({scorer.POS_SQL}) AND {ai}"),
+                                "taste_neg": one(f"SELECT COUNT(*) FROM papers WHERE ({scorer.NEG_SQL}) AND {ai}"),
+                                "taste_implicit": one(f"SELECT COUNT(*) FROM papers WHERE ({scorer.IMPLICIT_SQL}) AND {ai}"),
+                                "anchors": {}}
+                import ai4ic
+                ads = ai4ic.anchors_of(cfg)
+                if ads:
+                    q = f"SELECT doi, title, venue, published, pin FROM papers WHERE lower(doi) IN ({','.join('?' * len(ads))})"
+                    for d, t, v, pub, pn in c.execute(q, ads):
+                        out["ai4ic"]["anchors"][str(d).lower()] = {"title": t, "venue": v, "year": (pub or "")[:4], "pin": pn}
         out["fts"] = bool(c.execute("SELECT 1 FROM sqlite_master WHERE name='papers_fts'").fetchone())
         dois = [str(d).lower() for d in cfg.get("anchors") or []]
         if dois:
@@ -1248,7 +1330,8 @@ ACTIONS = {"rescore_and_seed": "▶ Run & Update Dashboard", "pull_data_repo": "
            "unretire_pillar": "↺ Restore Pillar", "delete_pillar": "🗑 Delete Pillar", "drop_antique_pillar": "🗑 Drop Antique Tag",
            "self_update": "⬆️ Update Radar Now", "clone_data_repo": "📦 Clone Shared Repo",
            "apply_schedule": "⏰ Save & Apply Friday Schedule", "refine": "✨ AI Refine (one paper)",
-           "check_claude": "🔄 Re-test Sign-In & Upgrade Drafts"}
+           "check_claude": "🔄 Re-test Sign-In & Upgrade Drafts",
+           "ai4ic_refresh": "🔄 Save & Refresh AI4IC Board"}
 TOPIC_ACTIONS = ("topic_recall", "topic_dive")
 SLUG_RX = re.compile(r"^[a-z0-9][a-z0-9-]{0,59}$")
 
@@ -1286,6 +1369,7 @@ def plan(action, cfg, opts=None):
             "init_data_repo": [["--init-data-repo", str((opts or {}).get("spec") or "<owner/name>")]],
             "refine": [["--refine=" + str(o.get("doi") or "<doi>")]],  # v3.4.0: DASHBOARD.html ✨ AI Refine
             "check_claude": [["--check-claude"]],  # v3.5.1: STARTUP.html 🔄 Re-test Sign-In & Upgrade Drafts
+            "ai4ic_refresh": [["--ai4ic-refresh"]],  # v3.6.0: STARTUP.html Step 3 → 🔄 Save & Refresh AI4IC Board
             "daily": [[] if claude_on(cfg) else ["--no-claude"]]}[action]
 
 
@@ -1696,6 +1780,10 @@ def api_post(path, req, jobs):
                 url = str(req["clone_url"]).strip()
                 if not CLONE_RX.match(url):
                     return 400, {"ok": False, "error": "not a clone URL (https://… or git@…, without a user name or token)"}
+            pend = (req.get("config") or {}).get("ai4ic") if isinstance(req.get("config"), dict) else None
+            if action == "ai4ic_refresh" and not (pend.get("enabled") if isinstance(pend, dict) and "enabled" in pend
+                                                  else (load_cfg().get("ai4ic") or {}).get("enabled")):  # v3.6.0
+                return 400, {"ok": False, "error": "🔄 Refresh AI4IC Board: switch the 🤖 AI4IC board on first (Step 3)"}
             if action == "check_claude" and not has_claude(load_cfg()):
                 return 400, {"ok": False, "error": "🔄 Re-test needs the Claude CLI (none found on this machine)"}
             if action == "refine":  # v3.4.0: ✨ AI Refine needs the Claude CLI and one DOI
@@ -2161,7 +2249,7 @@ def render(data):
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=5">
 <title>{NAME} — Setup &amp; Control Center</title><style>{html_renderer.CSS}{CSS}</style></head>
-<body class="ccp"><header class="bar"><h1>⚙️ Setup &amp; Control Center <span class="muted small">v3.5.3</span></h1>
+<body class="ccp"><header class="bar"><h1>⚙️ Setup &amp; Control Center <span class="muted small">v3.7.0</span></h1>
 <span id="mode" class="btn pill" title="">⏳ Connecting…</span>
 <span id="dirty" class="dirty" hidden>● unsaved changes</span>
 <button class="btn sec" onclick="theme()" title="light/dark">◐</button></header>
@@ -2286,6 +2374,8 @@ body.ccp{font-size:16px;line-height:1.55}.ccp .small,.ccp .foot,.ccp .ccfoot{fon
 .ccp .chip{font-size:14.5px;padding:2px 4px 2px 11px}.ccp .chip button{font-size:13.5px}.ccp table.mini td,.ccp table.mini th{font-size:14.5px;padding:6px 7px}
 .ccp .kv{font-size:15.5px}.ccp .tag{font-size:13px}.ccp .dirty{font-size:14.5px}.ccp pre.console{font-size:13.5px}
 .btn.go{background:#1e8e3e;border-color:#1e8e3e;color:#fff;font-weight:700}.btn.go:hover{filter:brightness(1.08)}
+.cc .aitracks{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:10px;margin:6px 0 10px}
+.cc .aitrack{border:1px solid var(--line);border-radius:10px;padding:8px 10px}.cc .aitrack.off{opacity:.55}
 .cc .cockpit{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(250px,1fr);gap:16px 22px;border-width:2px;padding:16px 18px}
 .pods{display:grid;gap:10px;align-content:start}.pod{border:1px solid var(--line);border-radius:12px;padding:10px 14px;background:var(--bg)}
 .ccp .pod h3{margin:0 0 8px;font-size:16.5px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}.pod.quiet{opacity:.92}
@@ -2444,7 +2534,7 @@ function collect() {
   while (sh.length && !sh[sh.length - 1]) sh.pop();
   u.pillar_short = sh;
   if (STARTER) u.arxiv = S.arxiv;
-  if (S.ai4ic) u.ai4ic = S.ai4ic;  // v3.5.0 🤖 AI4IC board (v3.5.3: in the Starter Edition too)
+  if (S.ai4ic) u.ai4ic = ai4icOut();  // v3.5.0 🤖 AI4IC board (v3.5.3: in the Starter Edition too)
   return u;
 }
 let baseline = '';
@@ -2612,7 +2702,8 @@ function renderStatus() {  // v3.1.0: the top cockpit, 3 status pods + the quick
       h('div', {class: 'chips'},
         spill('opt' + (env.has_ieee_key ? ' on' : ''), (env.has_ieee_key ? '🟢' : '⚪') + ' IEEE API', env.has_ieee_key ? 'IEEE_API_KEY is set' : 'Not set: Crossref / OpenAlex are used instead', adv),
         spill('opt' + (claudeOn() ? ' on' : ''), (claudeOn() ? '🟢' : '⚪') + ' Claude AI · ' + ({draft: '🧮 Draft', hybrid: '🔍 Hybrid', full: '🤖 Full'}[claudeMode()]), env.has_claude ? (claudeOn() ? `Ready (${env.claude_command})` : '🧮 0-token draft digests; the weekly synthesis is skipped') : 'No Claude CLI: 🧮 0-token draft digests; the weekly synthesis is skipped', adv),
-        spill('opt' + (tasteOn() ? ' on' : ''), (tasteOn() ? '🟢' : '⚪') + ' Taste Model', tasteText(), adv))));
+        spill('opt' + (tasteOn() ? ' on' : ''), (tasteOn() ? '🟢' : '⚪') + ' Taste Model', tasteText(), adv),
+        ai4icPill())));
   const qa = h('div', {class: 'qa'}, h('div', {class: 'qah'}, '⚡ Quick Actions', h('span', {class: 'muted small'}, API ? 'run on this computer; output below' : 'static page: each shows its command')),
     runBtn('rescore_and_seed', null, true, null, 'go'), runBtn('sync_data_repo'), runBtn('pull_data_repo'),
     h('a', {class: 'btn', href: 'DASHBOARD.html'}, '📊 Open Dashboard ↗'),
@@ -2727,6 +2818,7 @@ const RUN_TIPS = {
   topic_recall: '--recall: search the whole local store (archived papers and the corpus included) for this topic. 0 API calls, 0 tokens; writes Topic_Dives/<date>_recall_<topic>.html.',
   topic_dive: '--topic: local store + OpenAlex (+ IEEE reserve / PubMed), 6 classics + 8 recent papers, Claude synthesis (or 0-token tables), lineage map, and the dashboard\'s 🔎 Topic Dives.',
   drop_topic: '--drop-topic: remove a dive from 🔎 Topic Dives.',
+  ai4ic_refresh: 'Saves Step 3, then --ai4ic-refresh: re-scores the 🤖 AI4IC pool with your track weights / keywords, custom keywords, VIPs and taste, pins ai4ic.anchors as 🏛️, re-ranks the board (untouched candidates make room for better ones), writes 🧮 0-token drafts for new arrivals and rebuilds DASHBOARD.html. v3.7.0: also the citation trail (+4 for citing an anchor / ✅ / ⭐ AI4IC paper) and arXiv → venue links found in the store. 0 tokens, no searches, a few seconds.',
   check_claude: '--check-claude: one tiny claude -p call (the audit model) to test the sign-in; if it works, the 🧮 fallback drafts are upgraded to full 🤖 digests now (≤ digests_per_day_max) and the dashboard is rebuilt.'};
 function runBtn(a, extra, primary, label, cls) {
   return h('button', {class: 'btn' + (primary ? ' primary' : '') + (cls ? ' ' + cls : ''), title: RUN_TIPS[a], 'data-run': a,
@@ -2886,6 +2978,7 @@ async function poll() {
   setBusy(false);
   if (['pull_data_repo', 'sync_data_repo', 'clone_data_repo', 'init_data_repo'].includes(r.action)) checkUpdates(false);
   if (r.action === 'check_claude') { checkUpdates(false); refresh(true).then(() => { renderAdvanced(); renderStatus(); }, () => {}); }
+  if (r.action === 'ai4ic_refresh') refresh(true).then(() => renderStatus(), () => {});  // v3.6.0
 }
 async function refresh(quiet) {
   if (!API) return;
@@ -3541,21 +3634,66 @@ function renderRepoStats() {
     : 'You share no curation: only the clean corpus (papers, abstracts, digests) goes to the repo.';
 }
 // v3.5.0: 🤖 AI4IC board settings (config.json "ai4ic"; gate lists and venue regexes stay in the file)
+// v3.6.0: + the four Engineering Focus Tracks (weight + keyword chips), custom keywords, VIP authors, anchors,
+// and 🔄 Save & Refresh AI4IC Board (--ai4ic-refresh, 0 tokens)
+function normId(x) {  // = ai4ic.norm_id: an arXiv id in any form → 10.48550/arxiv.<id>; a DOI → lower case; else ''
+  x = String(x || '').trim().replace(/^https?:\/\/(dx\.)?doi\.org\//i, '').replace(/[.,;]+$/, '');
+  const m = /^(?:arxiv:\s*|https?:\/\/(?:www\.)?arxiv\.org\/(?:abs|pdf)\/|10\.48550\/arxiv\.)?(\d{4}\.\d{4,5})(?:v\d+)?(?:\.pdf)?\/?$/i.exec(x);
+  if (m) return '10.48550/arxiv.' + m[1];
+  return /^10\.\d{4,9}\/[^\s"<>]+$/.test(x) ? x.toLowerCase() : '';
+}
+function ai4icOut() {  // the page's S.ai4ic → config.json "ai4ic" (tracks as {key: {weight, keywords}})
+  const a = Object.assign({}, S.ai4ic);
+  a.tracks = Object.fromEntries((a.tracks || []).map(t => [t.k, {weight: t.weight, keywords: t.keywords}]));
+  return a;
+}
+function ai4icPill() {  // the cockpit's quick jump to Step 3 → 🤖 AI4IC
+  if (!S.ai4ic) return null;  // v3.5.3: the Starter Edition has the board too
+  const x = (ST.store || {}).ai4ic || {}, on = !!S.ai4ic.enabled;
+  return spill('opt' + (on ? ' on' : ''), (on ? '🟢' : '⚪') + ` 🤖 AI4IC` + (on ? ` · ${x.board || 0} on board · 🏛️ ${x.pinned || 0}` : ' · off'),
+    on ? `${x.pool || 0} papers in the pool · tracks: ` + S.ai4ic.tracks.filter(t => t.weight > 0).map(t => t.icon + ' ' + t.label + ' ×' + t.weight).join(', ')
+       : 'Step 3: switch the AI4IC board on', () => openTo('#ai4ic'));
+}
 function ai4icCard() {
-  const a = S.ai4ic;
+  const a = S.ai4ic, x = (ST.store || {}).ai4ic || {}, anc = x.anchors || {};
   const num = (key, lo, hi, label, tip) => h('label', {title: tip}, label + ' ', h('input', {class: 'in w', type: 'number', min: lo, max: hi, step: 1, value: a[key],
     oninput: e => { a[key] = Number(e.target.value); changed(); }}));
+  const track = t => h('div', {class: 'aitrack' + (t.weight > 0 ? '' : ' off')},
+    h('div', {class: 'row'}, h('b', {}, t.icon + ' ' + t.label),
+      h('label', {title: `ai4ic.tracks.${t.k}.weight: added once when any keyword matches (+2 when one is in the title); 0 = off`}, 'Track weight ',
+        h('input', {class: 'in w', type: 'number', min: 0, max: 10, step: 1, value: t.weight,
+          oninput: e => { t.weight = Number(e.target.value); e.target.closest('.aitrack').classList.toggle('off', !(t.weight > 0)); changed(); }})),
+      h('span', {class: 'muted small'}, `${t.keywords.length} keyword${t.keywords.length === 1 ? '' : 's'}`)),
+    chips(t.keywords, {placeholder: 'add a phrase…', check: v => v.length > 80 ? 'At most 80 characters' : null}));
+  const nt = x.taste_pos || 0, nn = (x.taste_neg || 0) + (x.taste_implicit || 0);
   return h('div', {id: 'ai4ic'},
-    h('h3', {}, '🤖 AI4IC board ', h('span', {class: 'tip muted small', title: 'A rolling side board next to your pillars and 🌍 Beyond IEEE: AI / LLM methods for analog & mixed-signal IC design, from arXiv (cs.AR, eess.SP, eess.SY, cs.AI, cs.LG), TCAD / DAC / ICCAD / DATE / ICLAD / ISEDA / MLCAD / NeurIPS / ICLR / ICML (OpenAlex) and your own off-pillar IEEE papers. Never a pillar: pillar scoring is untouched. 0 IEEE API calls; one Sonnet call digests the board.'}, 'ⓘ')),
-    h('div', {class: 'row'}, toggle(a, 'enabled', 'enabled', 'Run the AI4IC sources on the daily run and show the board in DASHBOARD Tier 2 and the weekly report'),
+    h('h3', {}, '🤖 AI4IC board ', h('span', {class: 'tip muted small', title: 'A rolling side board next to your pillars and 🌍 Beyond IEEE: AI / LLM methods for analog & mixed-signal IC design, from arXiv, TCAD / DAC / ICCAD / DATE / ICLAD / ISEDA / MLCAD / NeurIPS / ICLR / ICML (OpenAlex) and your own off-pillar IEEE papers. Never a pillar: pillar scoring is untouched. A paper must pass the dual-key gate (AI method AND IC-design task); the tracks, keywords, VIPs and taste below only rank the papers that passed. 0 IEEE API calls; one Sonnet call digests the board.'}, 'ⓘ'),
+      a.enabled ? h('span', {class: 'muted small'}, ` · ${x.board || 0} on the board · 🏛️ ${x.pinned || 0} pinned · ${x.pool || 0} in the pool`) : null),
+    h('div', {class: 'row'}, toggle(a, 'enabled', 'enabled', 'Run the AI4IC sources on the daily run and show the 🤖 AI4IC view in DASHBOARD.html and the weekly report'),
       toggle(a, 'exclude_digital', 'exclude digital-only work', 'Drop RTL / Verilog / logic synthesis / SAT / SRAM / CIM / accelerator papers unless an analog, transistor, SPICE, schematic or custom-layout cue is present'),
-      num('board_size', 1, 30, 'board size', 'ai4ic.board_size: undocumented papers on the board at once (✅ / ⭐ / 🗄️ frees a slot)'),
+      num('board_size', 1, 30, 'board size', 'ai4ic.board_size: undocumented papers on the board at once (✅ / ⭐ / 🗄️ frees a slot; 🏛️ / 📌 pins don\'t count)'),
       num('pool_days', 30, 1095, 'pool days', 'ai4ic.pool_days: how far back the weekly pool search reaches')),
+    h('h4', {}, '🎯 Engineering Focus Tracks ', h('span', {class: 'tip muted small', title: 'Each matched track adds its weight once (0 = off, up to 10), +2 if a keyword is in the title, and tags the paper (🎛️ / 📐 / 🔄 / 🧱 badges and the DASHBOARD 🤖 AI4IC track filter). A paper hitting several tracks ranks highest. Keywords match whole words; a hyphen or space matches either, plurals and -based / -driven suffixes too.'}, 'ⓘ')),
+    h('div', {class: 'aitracks'}, ...a.tracks.map(track)),
+    h('div', {class: 'grid2'},
+      h('div', {}, h('h4', {}, '⚖️ Custom keywords ', h('span', {class: 'tip muted small', title: 'ai4ic.custom_keywords: extra phrases with their own weight (−20 … 20, negative = push down), added once per paper.'}, 'ⓘ')),
+        chips(a.custom_keywords, {weights: true, defw: 3, placeholder: 'e.g. Spectre'})),
+      h('div', {}, h('h4', {}, '👤 AI4IC VIP authors ', h('span', {class: 'tip muted small', title: 'ai4ic.vip_authors: a paper co-authored by one of them gets +vip_boost (first given name + surname, as in the pillar VIP list).'}, 'ⓘ')),
+        chips(a.vip_authors, {placeholder: 'e.g. Jane Doe'}),
+        h('div', {class: 'row'}, num('vip_boost', 0, 10, 'VIP boost +', 'ai4ic.vip_boost (0–10, default 3)')))),
+    h('h4', {}, '🏛️ AI4IC anchors ', h('span', {class: 'tip muted small', title: 'ai4ic.anchors: papers pinned on the 🤖 AI4IC board (🏛️ Anchors & Pinned), outside the board_size quota. A DOI (10.xxxx/…) or an arXiv id: 2401.12345, arXiv:2401.12345, or an arxiv.org/abs/… link. Missing papers are fetched (OpenAlex, else the arXiv API) on 🔄 Save & Refresh. ✅ / ⭐ / 📌 / 🗄️ marks on AI4IC papers also train its own taste model.'}, 'ⓘ')),
+    chips(a.anchors, {placeholder: '2401.12345 or 10.1109/…', size: 28, clean: v => normId(v) || v,
+      check: v => normId(v) ? null : 'An anchor is a DOI (10.xxxx/…) or an arXiv id like 2401.12345',
+      label: d => anc[d] ? `${anc[d].venue} ${anc[d].year}: ${(anc[d].title || '').slice(0, 48)}${(anc[d].title || '').length > 48 ? '…' : ''}` : d,
+      tip: d => anc[d] ? `${d}\n${anc[d].title}` + (anc[d].pin ? '' : '\n(not pinned yet: 🔄 Save & Refresh)') : d + ' (fetched on 🔄 Save & Refresh)'}),
     h('div', {class: 'small muted'}, '💡 Takeaway target (what the “System & Workflow Takeaway” bullet is written for; empty = a generic analog-designer workflow)'),
     ta({class: 'in wide', value: a.takeaway_target, placeholder: 'e.g. my ultra-low-power analog design flow (Cadence Virtuoso + Spectre)…',
       oninput: e => { a.takeaway_target = e.target.value; changed(); }}, {single: ''}),
     h('div', {class: 'small muted'}, 'arXiv categories'),
     chips(a.categories, {placeholder: 'e.g. cs.AR', check: v => /^[a-z-]+(\.[A-Za-z-]+)?$/.test(v) ? null : 'An arXiv category looks like cs.AR or eess.SP'}),
+    h('div', {class: 'row'}, runBtn('ai4ic_refresh', null, true),
+      h('a', {class: 'btn small', href: 'DASHBOARD.html#ai4ic', target: '_blank', rel: 'noopener'}, '📊 Open 🤖 AI4IC View ↗'),
+      h('span', {class: 'muted small'}, `🧠 AI4IC taste: ${nt >= 4 && nn >= 4 ? 'on' : 'off'} (${nt}+ / ${nn}−; needs 4 of each from ✅ / ⭐ / 📌 vs 🗄️ / passed-over AI4IC papers)`)),
     h('p', {class: 'small muted'}, '🔒 Unselected, uncited arXiv / non-IEEE AI4IC papers never enter the share database or peers/<peer_id>.json; ✅ / ⭐ ones travel (arXiv as @misc BibTeX).'));
 }
 function linesList(arr) { return h('textarea', {class: 'in auto-grow', rows: 2, oninput: e => { arr.splice(0, arr.length, ...e.target.value.split('\n').map(x => x.trim()).filter(Boolean)); changed(); }}, arr.join('\n')); }
@@ -4125,6 +4263,7 @@ if (/^#(c-[a-z]+|s[1-5])$/.test(location.hash)) setTimeout(() => openTo(location
 // v3.0.7: the dashboard's ＋ Add Pillar / ＋ New Topic Dive pills land in the guided flows
 if (location.hash === '#add-theme') setTimeout(() => { openTo('#c-plan'); addPillarWizard(); }, 300);
 if (location.hash === '#topic-dive') setTimeout(() => openTo('#c-topic', '#topicq'), 300);
+if (location.hash === '#ai4ic') setTimeout(() => openTo('#ai4ic'), 300);  // v3.6.0: DASHBOARD → ⚙️ Tune AI4IC Focus
 """
 
 

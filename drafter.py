@@ -426,10 +426,36 @@ def draft_ai4ic(p, cfg):
     core_s, _ = core(sentences(abstract), title) if abstract else ([title], 0.0)
     h = p.get("hits") or []
     pick = lambda pre: ", ".join(x.split(":", 1)[1] for x in h if x.startswith(pre)) or "not stated"
-    return "\n".join([f"- **Design task:** {' '.join(core_s) or 'not stated'} (cues: {pick('task:')})",
-                      f"- **AI method & model scale:** {pick('ai:')}",
-                      f"- **Validation & open-source status:** {pick('rigour:')}",
-                      "- **💡 System & Workflow Takeaway:** not drafted at 0 tokens (✨ AI Refine writes it)"])
+    L = [f"- **Design task:** {' '.join(core_s) or 'not stated'} (cues: {pick('task:')})",
+         f"- **AI method & model scale:** {pick('ai:')}",
+         f"- **Validation & open-source status:** {pick('rigour:')}",
+         "- **💡 System & Workflow Takeaway:** not drafted at 0 tokens (✨ AI Refine writes it)"]
+    pre = next((l for l in p.get("lineage") or [] if l.get("type") == "published_version_of"), None)
+    if pre:  # v3.7.0: the 0-token 📈 Preprint → Venue Delta (cues the venue abstract has and the preprint lacks)
+        L.append(f"- **📈 Preprint → Venue Delta:** {preprint_delta(pre.get('abstract') or '', abstract)}")
+    return "\n".join(L)
+
+
+DELTA_CUES = (("foundry / commercial PDK", r"(?i)\b(tsmc|globalfoundries|gf ?\d{2,3}|samsung|intel ?\d|umc|smic|"
+                                           r"commercial (pdk|process|technolog\w*)|foundry|industrial (pdk|process|flow))\b"),
+              ("post-layout / PEX", r"(?i)\b(post-?layout|parasitic[- ]extract\w*|pex|lvs|drc[- ]clean|layout[- ]aware)\b"),
+              ("silicon / measured", r"(?i)\b(fabricated|taped[- ]out|measured|measurements?|silicon|prototype chip)\b"),
+              ("benchmarks / baselines", r"(?i)\b(benchmark\w*|baselines?|pass@\s?\w+)\b"),
+              ("open code / data", r"(?i)(github\.com|open[- ]sourced?|code (is|will be) (publicly )?available|\bdataset\b)"))
+DELTA_NUM = re.compile(r"\b\d+(?:\.\d+)?\s?(?:%|×|dB|mW|µW|uW|GHz|MHz|nm|ps|ns)")
+
+
+def preprint_delta(pre_abs, venue_abs):
+    """v3.7.0 0-token Preprint → Venue Delta: the evidence cues the venue abstract has and the preprint abstract
+    lacks, + numbers that are new in the venue abstract."""
+    if not venue_abs:
+        return "the venue abstract is not available yet (✨ AI Refine compares the two)"
+    new = [lab for lab, rx in DELTA_CUES if re.search(rx, venue_abs) and not re.search(rx, pre_abs or "")]
+    added = sorted(set(DELTA_NUM.findall(venue_abs)) - set(DELTA_NUM.findall(pre_abs or "")))[:4]
+    if not new and not added:
+        return "no new evidence cues in the venue abstract vs the arXiv preprint (0-token draft check; ✨ AI Refine compares them)"
+    return ("new in the venue abstract: " + ", ".join(new) if new else "same evidence cues") + (
+        f"; new numbers {', '.join(added)}" if added else "") + " (0-token draft check)"
 
 
 def _verdict_line(f, cfg):

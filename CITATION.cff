@@ -13,8 +13,8 @@ abstract: >-
   biomedicine and chemistry/materials. Contributors: Daidingxx (arXiv source connector).
 authors:
   - alias: jdong-p
-version: 3.5.3
-date-released: "2026-12-05"
+version: 3.7.0
+date-released: "2026-12-06"
 license: MIT
 repository-code: "https://github.com/jdong-p/engineer-paper-radar"
 url: "https://github.com/jdong-p/engineer-paper-radar"

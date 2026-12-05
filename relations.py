@@ -340,6 +340,214 @@ def catalog_lineage(cfg, store, today, log=print):
     return update_lineage(papers, cfg, store, today, log, recheck_days=cfg["lineage"].get("recheck_days", 30))
 
 
+# ---------- v3.7.0 🤖 AI4IC: OpenAlex enrichment, arXiv preprint ↔ formal venue lineage, citation trail ----------
+
+ARXIV = "10.48550/"
+AI4IC_CURATED = ("grp='ai4ic' AND (status IN ('candidate','reported','pinned') OR pin IS NOT NULL "
+                 "OR user_mark='selected' OR cited=1)")
+ENRICH_RECHECK_DAYS = 7      # an AI4IC row OpenAlex has no references for is asked again after a week
+VENUE_RECHECK_DAYS = 30      # a curated preprint without a formal version is searched again after 30 days
+PUB_TYPES = ("published_version_of", "has_published_version")
+
+
+def ai4ic_enrich(cfg, store, today, log=print):
+    """OpenAlex id, references (oa:W…), cited-by count and missing abstracts for every 🤖 AI4IC row (board, pins,
+    ✅ / ⭐ and the pool; 40 DOIs a request, a row without references at most once per ENRICH_RECHECK_DAYS, meta
+    'ai4ic_oa_checked'), then 'key prior work' (keyrefs, + the references' DOIs) for the curated ones. 0 IEEE calls.
+    Returns (#rows asked, #keyrefs filled)."""
+    seen = store.meta("ai4ic_oa_checked") or {}
+    fresh = lambda d: d in seen and (today - date.fromisoformat(seen[d])).days < ENRICH_RECHECK_DAYS
+    todo = [p for p in store.where("grp='ai4ic'") if (not p.get("oa_id") or not p.get("refs")) and not fresh(p["doi"])]
+    if todo:
+        fetcher.openalex_enrich(todo, cfg, store, log)
+        seen.update({p["doi"]: today.isoformat() for p in todo})
+        store.meta("ai4ic_oa_checked", seen)
+    cur = store.where(AI4IC_CURATED)
+    before = sum(p.get("keyrefs") is not None for p in cur)
+    fill_keyrefs(cur, cfg, store, log)
+    return len(todo), sum(p.get("keyrefs") is not None for p in cur) - before
+
+
+def preprint_signal(P, V):
+    """arXiv preprint P ↔ formal venue paper V: 'A' same title + a shared author, 'B' shared first / last author (or
+    ≥ 2 shared authors) + a similar title, or the same distinctive numbers with some title overlap; V no more than
+    6 months before P (a later preprint of a published paper is ai4ic._not_dup's case)."""
+    sp, sv = _surnames(P.get("authors")), _surnames(V.get("authors"))
+    if not sp or not sv:
+        return None, ""
+    shared = set(sp) & set(sv)
+    if not shared:
+        return None, ""
+    tp, tv = _ym(P.get("published")), _ym(V.get("published"))
+    dt = tv - tp if tp and tv else None
+    if dt is not None and dt < -6:
+        return None, ""
+    when = f"{dt} months after the preprint" if dt is not None and dt >= 0 else \
+        f"{-dt} months before the preprint" if dt is not None else "date unknown"
+    kp, kv = re.sub(r"[\W_]+", "", P["title"].lower()), re.sub(r"[\W_]+", "", V["title"].lower())
+    if kp == kv:
+        return "A", f"same title; {len(shared)} shared author(s); {when}"
+    strong = sp[0] == sv[0] or sp[-1] == sv[-1] or len(shared) >= 2
+    if not strong:
+        return None, ""
+    wp, wv = _words(P["title"]), _words(V["title"])
+    jac = len(wp & wv) / max(1, len(wp | wv))
+    sim = SequenceMatcher(None, kp, kv).ratio()
+    if jac >= 0.5 or sim >= 0.75:
+        return "B", f"same author group; similar title ({jac:.2f}); {when}"
+    common = _metric_tokens(f"{P['title']} {P.get('abstract') or ''}") & _metric_tokens(f"{V['title']} {V.get('abstract') or ''}")
+    distinctive = {t for t in common if not t.endswith("nm")}
+    if jac >= 0.25 and len(common) >= 2 and distinctive:
+        return "B", f"same author group; same numbers {', '.join(sorted(common)[:4])}; {when}"
+    return None, ""
+
+
+def _fts_titles(store, title, exclude):
+    """Store rows whose title shares words with `title` (FTS5, OR over its distinctive words), never arXiv rows."""
+    words = sorted(_words(title), key=len, reverse=True)[:8]
+    if not words:
+        return []
+    q = "title : (" + " OR ".join(f'"{w}"' for w in words) + ")"
+    try:
+        rows = store.db.execute("SELECT p.doi FROM papers_fts JOIN papers p ON p.rowid = papers_fts.rowid "
+                                "WHERE papers_fts MATCH ? ORDER BY rank LIMIT 40", (q,)).fetchall()
+    except Exception:
+        return []
+    return [store.get(d) for (d,) in rows if d != exclude and not d.startswith(ARXIV)]
+
+
+def _oa_venue(P, cfg, log):
+    """OpenAlex title search for P's formal version (a non-arXiv DOI, from 6 months before P). Raises SearchBudgetGone."""
+    import ai4ic
+    t = re.sub(r"[^\w\s-]", " ", P["title"]).strip()
+    ym = _ym(P.get("published"))
+    since = f"{max(ym - 6, 0) // 12}-{max(ym - 6, 0) % 12 + 1:02d}-01" if ym else "2015-01-01"
+    out = []
+    for w in _oa_query({"filter": f"title.search:{t},from_publication_date:{since}", "per-page": 10}, cfg):
+        doi = (w.get("doi") or "").replace("https://doi.org/", "").lower()
+        src = ((w.get("primary_location") or {}).get("source") or {}).get("display_name") or ""
+        if not doi or doi.startswith(ARXIV) or "arxiv" in src.lower() or not w.get("display_name"):
+            continue
+        out.append({"doi": doi, "oa_id": w["id"].rsplit("/", 1)[-1], "title": fetcher._clean(w["display_name"]),
+                    "venue": ai4ic._venue_of(src, ai4ic.cfg_of(cfg)) or (src[:24].strip() or "venue"), "venue_name": src,
+                    "published": w.get("publication_date") or str(w.get("publication_year") or ""),
+                    "authors": [(a.get("author") or {}).get("display_name", "") for a in w.get("authorships") or []],
+                    "abstract": fetcher._oa_abstract(w.get("abstract_inverted_index")), "source": "openalex"})
+    return out
+
+
+def _link(l, new):
+    """`l` (a lineage list) with `new` added once per DOI."""
+    return [x for x in l or [] if x["doi"] != new["doi"]] + [new]
+
+
+def ai4ic_lineage(cfg, store, today, week, log=print, online=True):
+    """arXiv preprint → formal venue version (TCAD / DAC / ICCAD / DATE / NeurIPS / ICLR / ICML …) for every curated 🤖
+    AI4IC preprint (on the board, reported, 🏛️ / 📌, ✅ or ⭐): the store first (FTS on the title), then one OpenAlex
+    title search per preprint (online, at most once per VENUE_RECHECK_DAYS). A match is linked both ways (preprint
+    `has_published_version`, venue `published_version_of` with the preprint's abstract as the precursor, so its
+    digest gets a '📈 Preprint → Venue Delta' bullet); a venue paper in the AI4IC pool joins the board (outside
+    board_size), never hidden behind the old preprint row. A venue paper on a pillar keeps its own lineage (only the
+    preprint is linked). Returns #new links."""
+    import ai4ic
+    found, search_ok = 0, online
+    for P in store.where(AI4IC_CURATED + " AND doi LIKE '10.48550/%'"):
+        if any(l["type"] == "has_published_version" for l in P.get("lineage") or []):
+            continue
+        last = P.get("lineage_checked")
+        cands = _fts_titles(store, P["title"], P["doi"])
+        found_ = sorted(((sig, V) for sig, V in ((preprint_signal(P, V), V) for V in cands if V) if sig[0]),
+                        key=lambda x: x[0][0])  # 'A' (same title) before 'B'
+        best = found_[0] if found_ else None
+        searched = False
+        if not best and search_ok and not (last and (today - date.fromisoformat(last)).days < VENUE_RECHECK_DAYS):
+            try:
+                for V in _oa_venue(P, cfg, log):
+                    sig = preprint_signal(P, V)
+                    if sig[0]:
+                        best = (sig, V)
+                        break
+                searched = True
+            except SearchBudgetGone:
+                search_ok = False
+                log("  [ai4ic/lineage] OpenAlex search budget used up: store only this run")
+            except Exception as e:
+                log(f"  [ai4ic/lineage] {P['doi']}: {e}")
+        if not best:
+            if searched:
+                store.update(P["doi"], {"lineage_checked": today.isoformat()})
+            continue
+        (sig, why), V = best
+        old = store.get(V["doi"])
+        if old is None:  # found by OpenAlex: filed as an AI4IC pool paper (gate-free: it is the version of a curated one)
+            _, sc, h = ai4ic.score(V, cfg, force=True)
+            store.upsert({**V, "grp": "ai4ic", "first_seen": today.isoformat()}, "pool")
+            store.update(V["doi"], {"score": sc, "hits": h})
+            old = store.get(V["doi"])
+        yv = (_ym(old.get("published")) or 0) // 12 or None
+        store.update(P["doi"], {"lineage": _link(P.get("lineage"), {
+            "type": "has_published_version", "doi": old["doi"], "venue": old.get("venue_name") or old["venue"], "year": yv,
+            "title": old["title"], "signal": f"{sig}: {why}"}), "lineage_checked": today.isoformat()})
+        if old.get("grp") == "ai4ic":
+            upd = {"lineage": _link(old.get("lineage"), {
+                "type": "published_version_of", "doi": P["doi"], "venue": "arXiv", "year": (_ym(P.get("published")) or 0) // 12 or None,
+                "title": P["title"], "signal": f"{sig}: {why}", "abstract": (P.get("abstract") or "")[:2000],
+                "cited": bool(P.get("cited"))})}
+            if old.get("digest"):
+                upd["digest_ver"] = None  # re-digest with the 📈 Preprint → Venue Delta bullet
+                if str(old.get("digest_src") or "").startswith("draft"):
+                    upd["digest"] = None  # a 🧮 draft is re-drafted with its 0-token delta line
+            if old["status"] == "pool" and (old.get("user_mark") or "normal") == "normal":
+                upd.update(status="candidate", week=week)  # the venue version joins the board next to its preprint
+            store.update(old["doi"], upd)
+        found += 1
+        log(f"  AI4IC lineage: arXiv {P['doi']} → {old.get('venue_name') or old['venue']} {old['doi']} ({sig}: {why})"
+            + (" · ⭐ preprint: switch cite.bib to the venue version" if P.get("cited") else ""))
+    return found
+
+
+def ai4ic_links(cfg, store, today, week, log=print, online=True):
+    """The v3.7.0 AI4IC relations step (0 IEEE calls): OpenAlex enrichment (online), the core-paper citation trail,
+    a re-score so `cites_ai4ic_anchor` counts, and preprint → venue lineage. Returns a summary dict."""
+    import ai4ic
+    st = {"enriched": (0, 0)}
+    if online:
+        st["enriched"] = ai4ic_enrich(cfg, store, today, log)
+    st["core"] = ai4ic.core_refs(cfg, store, log, online=online)
+    st["rescored"] = ai4ic.rescore(cfg, store, log)
+    st["links"] = ai4ic_lineage(cfg, store, today, week, log, online=online)
+    st["trail"] = sum(1 for p in store.where("grp='ai4ic' AND hits LIKE '%cites_ai4ic_anchor%'"))
+    log(f"  AI4IC relations: OpenAlex {st['enriched'][0]} row(s) asked, {st['enriched'][1]} key-prior-work list(s); "
+        f"{st['core']} core paper(s); {st['trail']} citing one (+{ai4ic.CITES_CORE_PTS}); {st['links']} new preprint → venue link(s)")
+    return st
+
+
+def cite_upgrades(store):
+    """⭐ Cited arXiv preprints that have a formal venue version: [(preprint, link)] (📈 switch cite.bib)."""
+    return [(p, l) for p in store.where("cited=1 AND doi LIKE '10.48550/%' AND lineage IS NOT NULL")
+            for l in p.get("lineage") or [] if l["type"] == "has_published_version"]
+
+
+def trail_notes(papers, store):
+    """Per-paper relation notes for the 🤖 AI4IC report / dashboard: week_relations with '#n' replaced by the other
+    paper's short title, + 'cites your core AI4IC paper …' (citation trail) + key prior work."""
+    import ai4ic
+    _, notes = week_relations(papers, store)
+    short = {i: p["title"][:60] for i, p in enumerate(papers, 1)}
+    out = {}
+    for p in papers:
+        raw = notes.get(p["doi"], [])
+        shared = sorted((x for x in raw if x.startswith("shares ")), key=lambda x: -int(x.split()[1]))[:3]  # 3 strongest
+        raw = [x for x in raw if not x.startswith("shares ") or x in shared]
+        n = [re.sub(r"#(\d+)", lambda m: f"*{short.get(int(m[1]), m[0])}*", x) for x in raw]
+        n = [f"cites your core AI4IC paper *{t}*" for t in ai4ic.cites_core(p)] + n
+        if p.get("keyrefs"):
+            n.append("key prior work: " + "; ".join(f"{k['first_author']} — *{k['title']}* ({k['venue'] or 'n/a'}, "
+                                                    f"{k['year']}, cited {k['cited_by']}×)" for k in p["keyrefs"]))
+        out[p["doi"]] = n
+    return out
+
+
 def mermaid(papers, edges):
     if not edges:
         return ""

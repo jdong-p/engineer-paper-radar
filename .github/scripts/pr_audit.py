@@ -66,6 +66,12 @@ BLANK = {
     ("arxiv", "exclude_any"): [],
     ("arxiv", "pillar"): 0,
     ("arxiv", "share"): False,
+    # v3.6.0 🤖 AI4IC board: off, with no personal target, VIPs, anchors or custom keywords
+    ("ai4ic", "enabled"): False,
+    ("ai4ic", "takeaway_target"): "",
+    ("ai4ic", "vip_authors"): [],
+    ("ai4ic", "anchors"): [],
+    ("ai4ic", "custom_keywords"): [],
 }
 # Blank when present (not shipped today, but a natural place for a personal value).
 BLANK_IF_PRESENT = {("data_repo", "data_repo_dir"): ""}

@@ -6,6 +6,10 @@
   python briefing.py --seed-pillars [N]   best N archive papers per pillar since catch_up.since + Beyond board, now
   python briefing.py --rescore            re-score every paper (after a keyword/pillar change)
   python briefing.py --lineage            conference ↔ journal lineage over every catalog paper, now
+  python briefing.py --add <id> --ai4ic [--cite]   pin a paper on the 🤖 AI4IC board (bare arXiv ids work)
+  python briefing.py --ai4ic-refresh      🤖 AI4IC: re-score with the tracks / weights, pin anchors, re-rank (0 tokens)
+  python briefing.py --ai4ic-lineage      🤖 AI4IC: OpenAlex refs / cited-by / key prior work, citation trail,
+                                          arXiv preprint → formal venue links, now (0 IEEE calls, 0 tokens)
   python briefing.py --sync               apply marks, refill the Beyond board (digests only its new papers)
   python briefing.py --select / --unselect / --cite / --uncite / --archive / --unarchive <DOI or text>
   python briefing.py --export-share [DST] [--include-curation]   clean share copy of the store (also every Friday)
@@ -157,6 +161,10 @@ Output exactly this for every paper, in the given order, and nothing else (no pr
   baselines (Pass@k, FoM, runtime, success rate), and whether code / weights / dataset are released
 - **💡 System & Workflow Takeaway:** concretely, for <<TARGET>>: what could be reused, what it would take to trust
   it (failure modes, PVT / layout effects, spec coverage), and one thing to try
+- **📈 Preprint → Venue Delta:** ONLY for a paper with a "precursor" (its earlier arXiv preprint; omit this bullet
+  otherwise): what this formal venue version adds since the preprint, from the two abstracts: commercial / foundry
+  PDK results, post-layout (PEX) or silicon / measured results, new benchmarks, baselines or circuits, changed
+  headline numbers or claims ("no new results stated in the abstract" if none)
 
 Papers (JSON):
 {papers}
@@ -185,6 +193,11 @@ The 3 papers to read first (#number + title) and why.
 ### Beyond IEEE
 1–2 bullets on the "beyond_ieee" papers (Nature/Science), only as inspiration for IC work; omit the
 heading if that list is empty.
+### 🤖 AI4IC Engineering Highlights
+2–3 bullets on the "ai4ic" papers (AI / LLM methods for analog & mixed-signal IC design, each with its engineering
+"tracks": sizing, schematic, migration, layout): the practical takeaway for the reader's own Sizing / Schematic /
+Process-Migration / Layout workflow (what to try, what it needs: simulator, PDK, open code), citing papers by title.
+Omit the heading if that list is empty.
 
 Context (facts, don't contradict them): {context}
 
@@ -512,11 +525,11 @@ def ai4ic_prompt(cfg):
 
 
 def digest_ai4ic(store, cfg, log, mode="full"):
-    """v3.5.0: every paper on the 🤖 AI4IC board without an ai4ic-v1 digest (≤ board_size, one Sonnet call). Draft
+    """v3.5.0: every paper on the 🤖 AI4IC board (v3.6.0: and its 🏛️ / 📌 pins) without an ai4ic-v1 digest (one Sonnet call). Draft
     mode, or a failed call (expired sign-in, quota), leaves 🧮 0-token drafts; the Claude digest is retried next run."""
     if not ai4ic.enabled(cfg):
         return 0
-    todo = [p for p in store.where("grp='ai4ic' AND status IN ('candidate','reported') AND "
+    todo = [p for p in store.where("grp='ai4ic' AND status IN ('candidate','reported','pinned') AND "
                                    "COALESCE(user_mark,'normal')='normal' AND COALESCE(cited,0)=0")
             if p.get("digest_ver") != AI4IC_VER]
     drafts = [p for p in todo if not p.get("digest")]
@@ -534,9 +547,19 @@ def digest_ai4ic(store, cfg, log, mode="full"):
 
 
 def _ai4ic_payload(p):
-    return {"doi": p["doi"], "title": p["title"], "venue": p.get("venue_name") or p["venue"],
-            "rigour_hints": [h.split(":", 1)[1] for h in p.get("hits") or [] if h.startswith("rigour:")],
-            "abstract": p.get("abstract") or "(no abstract available — title only)"}
+    out = {"doi": p["doi"], "title": p["title"], "venue": p.get("venue_name") or p["venue"],
+           "rigour_hints": [h.split(":", 1)[1] for h in p.get("hits") or [] if h.startswith("rigour:")],
+           "abstract": p.get("abstract") or "(no abstract available — title only)"}
+    pre = ai4ic_precursor(p)
+    if pre:  # v3.7.0: the earlier arXiv preprint → the 📈 Preprint → Venue Delta bullet
+        out["precursor"] = {"doi": pre["doi"], "title": pre["title"], "year": pre.get("year"),
+                            "abstract": pre.get("abstract") or "(no abstract stored)"}
+    return out
+
+
+def ai4ic_precursor(p):
+    """v3.7.0: the arXiv preprint this formal venue paper is the published version of (relations.ai4ic_lineage)."""
+    return next((l for l in p.get("lineage") or [] if l["type"] == "published_version_of"), None)
 
 
 def _beyond_payload(p):
@@ -632,9 +655,10 @@ def pillar_line(added):
     return ", ".join(f"Pillar {k} +{v}" for k, v in sorted(added.items())) or "nothing new"
 
 
-def synthesis(store, cfg, week, papers, beyond, notes, force, log):
+def synthesis(store, cfg, week, papers, beyond, notes, force, log, ai=()):
     cached = store.meta(f"synthesis:{week}")
-    key = [prompt_ver(cfg), BEYOND_VER, [p["doi"] for p in papers + beyond]]
+    ai = list(ai or [])
+    key = [prompt_ver(cfg), BEYOND_VER, [p["doi"] for p in papers + beyond]] + ([AI4IC_VER, [p["doi"] for p in ai]] if ai else [])
     if cached and cached["key"] == key and not force:
         return cached["text"]
     payload = {"ieee": [{"no": i, "title": p["title"], "venue": p["venue"], "digest": p.get("digest") or "",
@@ -643,7 +667,10 @@ def synthesis(store, cfg, week, papers, beyond, notes, force, log):
                          # the reader's own call from the PDF beats the digest's Verification line
                          **({"verification_confirmed_by_reader": p["user_silicon"]} if p.get("user_silicon") else {})}
                         for i, p in enumerate(papers, 1)],
-               "beyond_ieee": [{"title": p["title"], "venue": p["venue_name"], "digest": p.get("digest") or ""} for p in beyond]}
+               "beyond_ieee": [{"title": p["title"], "venue": p["venue_name"], "digest": p.get("digest") or ""} for p in beyond],
+               # v3.6.0: this week's 🤖 AI4IC board → the "AI4IC Engineering Highlights" section
+               "ai4ic": [{"title": p["title"], "venue": p.get("venue_name") or p["venue"], "tracks": ai4ic.track_tags(p.get("hits")),
+                          "digest": p.get("digest") or ""} for p in ai]}
     log("Calling claude -p for the weekly synthesis ...")
     with_refs = sum(1 for p in papers if p.get("refs"))
     context = (f"{len(cfg.get('anchors', []))} anchor papers and {len(cfg.get('vip_authors', []))} VIP-author name "
@@ -698,6 +725,11 @@ def _authors(p):
 
 
 def _lineage_line(l):
+    if l["type"] == "published_version_of":  # v3.7.0 🤖 AI4IC
+        return f"📈 Published version of the arXiv preprint *{l['title']}* ({l['doi']}) — signal {l['signal']}" + (
+            " · ⭐ you cite the preprint: switch cite.bib to this venue version" if l.get("cited") else "")
+    if l["type"] == "has_published_version":
+        return f"📈 Formal venue version: {l['venue']} {l['year'] or ''}: *{l['title']}* ({l['doi']}) — signal {l['signal']}"
     if l["type"] == "journal_extension_of":
         return f"📈 Extended from {l['venue']} {l['year'] or ''}: *{l['title']}* ({l['doi']}) — signal {l['signal']}"
     return f"📈 Has a journal extension in {l['venue']} {l['year'] or ''}: *{l['title']}* ({l['doi']}) — signal {l['signal']}"
@@ -745,7 +777,7 @@ def render(week, friday, today, vpn, papers, also, catch, beyond, notes, edges, 
         L += ["## Week synthesis", "", synth, ""]
     if not papers and not catch:
         return "\n".join(L + ["_No matching papers yet this week._", ""] + render_beyond(beyond, today)
-                         + render_ai4ic(ai, today) + [""])
+                         + render_ai4ic(ai, today, store) + [""])
 
     def table(rows, numbered, added_col):
         out = [f"| {numbered} | Score | {presets.badge(cfg)['column']} | Venue | Title | Cited by | {added_col} | Hits |",
@@ -782,7 +814,7 @@ def render(week, friday, today, vpn, papers, also, catch, beyond, notes, edges, 
         for i, p in enumerate(catch, 1):
             L += _paper_block(f"C{i}", p, today, notes)
     L += render_beyond(beyond, today)
-    L += render_ai4ic(ai, today)
+    L += render_ai4ic(ai, today, store)
     return "\n".join(L + [""])
 
 
@@ -793,24 +825,47 @@ def auth_note(store, cfg):
     return HEALTH["expired_this_run"] or (store.meta("claude_health") or {}).get("state") == "auth_expired"
 
 
-def render_ai4ic(board, today):
-    """v3.5.0: this week's 🤖 AI4IC board arrivals (AI / LLM methods for analog & mixed-signal IC design)."""
+def render_ai4ic(board, today, store=None):
+    """v3.5.0: this week's 🤖 AI4IC board arrivals (AI / LLM methods for analog & mixed-signal IC design). v3.7.0 (with
+    `store`): lineage lines (arXiv preprint ↔ formal venue), relations ('builds on … in your corpus', shared references,
+    the core-paper citation trail, key prior work) and the 📈 cite.bib upgrade notes for ⭐ preprints."""
     if not board:
         return []
     L = ["", "## 🤖 AI4IC: AI for Analog & Mixed-Signal IC Design (arXiv / TCAD / DAC / ICCAD / DATE / NeurIPS …)", "",
          "_A rolling side board, not a pillar: passed the AI4IC gate (AI method + IC-design task, digital-only work "
          "excluded), ranked by rigour (SPICE, PDK, silicon, open code, benchmarks)._", ""]
+    notes = {}
+    if store is not None:
+        ups = relations.cite_upgrades(store)
+        if ups:
+            L += ["> 📈 **Formal venue version available for cite.bib:** " + " · ".join(
+                f"*{p['title'][:70]}* (arXiv) → {l['venue']} {l['year'] or ''} [{l['doi']}](https://doi.org/{l['doi']})"
+                for p, l in ups) + " — switch the `@misc` entry to the published paper.", ""]
+        try:
+            notes = relations.trail_notes(list(board), store)
+        except Exception:
+            notes = {}
     for i, p in enumerate(board, 1):
         hs = p.get("hits") or []
         pick = lambda pre: ", ".join(h.split(":", 1)[1] for h in hs if h.startswith(pre))
         tags = " · ".join(f"{lab} {pick(pre)}" for lab, pre in (("AI:", "ai:"), ("task:", "task:"), ("rigour:", "rigour:"))
                           if pick(pre))
+        trk = " ".join(TRACK_BADGE.get(t, t) for t in ai4ic.track_tags(hs))  # v3.6.0 engineering tracks
+        tags = (trk + " · " if trk else "") + tags
         pre = " · 📝 preprint" if p["doi"].startswith("10.48550/") else ""
         L += [f"### 🤖 {i}. {p['title']}" + (" 🆕" if p["first_seen"] == today.isoformat() else ""),
               f"*{p.get('venue_name') or p['venue']}*{pre} · {p['published']} · {_authors(p)} · DOI "
               f"[{p['doi']}](https://doi.org/{p['doi']}) · score {p.get('score') or 0} · {tags}", "",
               p.get("digest") or "_Digest pending (next run)._", curation.line(p), ""]
+        lin = [l for l in p.get("lineage") or [] if l["type"] in relations.PUB_TYPES]
+        if lin:
+            L += ["**" + " · ".join(_lineage_line(l) for l in lin) + "**", ""]
+        if notes.get(p["doi"]):
+            L += ["**Relations:** " + " · ".join(notes[p["doi"]]), ""]
     return L
+
+
+TRACK_BADGE = {k: f"{v[0]} {ai4ic.TRACK_SHORT[k]}" for k, v in ai4ic.TRACKS.items()}  # 🎛️ Sizing, 📐 Schematic …
 
 
 def ai4ic_week(store, week):
@@ -1046,6 +1101,15 @@ def main():
     ap.add_argument("--pin-anchors", nargs="+", metavar="DOI",
                     help="with --pillar N: file these anchors (config.json anchors) under pillar N (v3.0.7)")
     ap.add_argument("--pillar", type=int, metavar="N", help="pillar number for --add (from config.json \"pillars\")")
+    ap.add_argument("--ai4ic", action="store_true", help="v3.6.0: with --add, pin the paper on the 🤖 AI4IC board "
+                    "(a bare arXiv id like 2401.12345 works too)")
+    ap.add_argument("--ai4ic-lineage", action="store_true",
+                    help="v3.7.0 🤖 AI4IC relations now: OpenAlex refs / cited-by / key prior work for the AI4IC rows, the "
+                         "core-paper citation trail (+4 cites_ai4ic_anchor), arXiv preprint → formal venue links, then "
+                         "the --ai4ic-refresh steps (0 IEEE calls, 0 tokens)")
+    ap.add_argument("--ai4ic-refresh", action="store_true",
+                    help="v3.6.0 🔄 Save & Refresh AI4IC Board: re-score the AI4IC pool with the tracks / weights, pin "
+                         "ai4ic.anchors, re-rank and refill the board, 🧮 0-token drafts for new arrivals (0 tokens, no search)")
     ap.add_argument("--export-share", nargs="?", const="", metavar="DST",
                     help="write the clean share database now (default output/paper_store_clean_share.sqlite or "
                          "paths.share_db; also every Friday finalize)")
@@ -1088,6 +1152,10 @@ def main():
         ap.error("--cite needs a DOI or title substring (or use it with --add)")
     if a.pillar and not (a.add or a.pin_anchors):
         ap.error("--pillar only works with --add or --pin-anchors")
+    if a.ai4ic and not a.add:
+        ap.error("--ai4ic only works with --add (e.g. --add 2401.12345 --ai4ic)")
+    if a.ai4ic and a.pillar:
+        ap.error("--ai4ic and --pillar exclude each other: an AI4IC paper is never a pillar paper")
     add_cite = a.cite is True
     if add_cite:
         a.cite = None
@@ -1220,6 +1288,37 @@ def main():
         print(f"Done in {time.time() - T0:.1f} s.", flush=True)
         return rc
 
+    if a.ai4ic_refresh or a.ai4ic_lineage:  # v3.6.0 🔄 Save & Refresh AI4IC Board (STARTUP.html Step 3): 0 tokens, no search
+        # (v3.7.0 --ai4ic-lineage: the same, plus OpenAlex enrichment and the preprint → venue title search)
+        if not ai4ic.enabled(cfg):
+            print("AI4IC board is off (config.json ai4ic.enabled)")
+            return 1
+        print(f"AI4IC re-score (tracks / custom keywords / VIPs / taste): {ai4ic.rescore(cfg, store)} score(s) changed", flush=True)
+        print(f"AI4IC anchors: {pins.sync_ai4ic_anchors(store, cfg)} pinned as 🏛️ on the board", flush=True)
+        relations.ai4ic_links(cfg, store, today, week, print, online=a.ai4ic_lineage)  # v3.7.0: store only unless --ai4ic-lineage
+        print(f"AI4IC board: +{ai4ic.replenish(cfg, store, week, rerank=True)} new after the re-rank", flush=True)
+        print(f"AI4IC drafts: {digest_ai4ic(store, cfg, print, 'draft')} 🧮 0-token draft(s) for new arrivals", flush=True)
+        board = sorted(ai4ic.board(store), key=lambda p: -(p["score"] or 0))
+        open_ = [p for p in board if (p.get("user_mark") or "normal") == "normal" and not p.get("cited")]
+        for i, p in enumerate(open_, 1):
+            trk = " ".join(TRACK_BADGE.get(t, t) for t in ai4ic.track_tags(p.get("hits")))
+            print(f"  {i:2d}. ({p['score']}) {p['venue']} {p['title'][:80]}" + (f"  [{trk}]" if trk else ""))
+        for p in ai4ic.pinned(store):
+            print(f"  🏛️ ({p['score']}) {p['venue']} {p['title'][:80]}")
+        for p in [*open_, *ai4ic.pinned(store)]:  # v3.7.0: lineage + the citation trail
+            for l in p.get("lineage") or []:
+                if l["type"] in relations.PUB_TYPES:
+                    print(f"     📈 {p['title'][:40]}: " + _lineage_line(l)[:160])
+            for t in ai4ic.cites_core(p):
+                print(f"     🔗 {p['title'][:40]} cites core paper {t}")
+        for p, l in relations.cite_upgrades(store):
+            print(f"  📈 Formal venue version available for cite.bib: {p['title'][:60]} → {l['venue']} {l['doi']}")
+        if not a.dry_run:
+            print("Rebuilding DASHBOARD.html & STARTUP.html…", flush=True)
+            refresh_catalog()
+        print(f"Done in {time.time() - T0:.1f} s.", flush=True)
+        return 0
+
     if a.ai4ic_scan:  # v3.5.0
         if not ai4ic.enabled(cfg):
             print("AI4IC board is off (config.json ai4ic.enabled)")
@@ -1227,6 +1326,7 @@ def main():
         ai4ic.scan_store(cfg, store, today, print, force=True)
         ai4ic.collect(cfg, store, today, print, force_pool=True)
         print(f"AI4IC re-gate: {ai4ic.rescore(cfg, store)} score(s) changed")
+        relations.ai4ic_links(cfg, store, today, week, print)  # v3.7.0
         print(f"AI4IC board: +{ai4ic.replenish(cfg, store, week)} from the pool")
         digest_ai4ic(store, cfg, print, mode)
         board = sorted(ai4ic.board(store), key=lambda p: -(p["score"] or 0))
@@ -1234,7 +1334,7 @@ def main():
         out_dir.mkdir(parents=True, exist_ok=True)
         f = out_dir.parent / "AI4IC_BOARD.md"
         lines = [f"# 🤖 AI4IC board ({today.isoformat()}{', dry run' if a.dry_run else ''})", "",
-                 f"{len(board)} on the board · {len(pool)} in the pool"] + render_ai4ic(board, today)
+                 f"{len(board)} on the board · {len(pool)} in the pool"] + render_ai4ic(board, today, store)
         f.write_text("\n".join(lines) + "\n", encoding="utf-8")
         print(f"Wrote {f}")
         if not a.dry_run:
@@ -1321,7 +1421,10 @@ def main():
             for d in filed:
                 store.update(d, {"pillar": a.pillar})
             print(f"Pillar {a.pillar}: {len(filed)} anchor(s) filed under it")
-        added = a.add and pins.add(a.add, cfg, store, a.pillar, add_cite)
+        if a.ai4ic and not ai4ic.enabled(cfg):
+            print("AI4IC board is off (config.json ai4ic.enabled): --ai4ic needs it on", file=sys.stderr)
+            return 1
+        added = a.add and pins.add(a.add, cfg, store, a.pillar, add_cite, ai=a.ai4ic)
         if a.add and not added:
             return 1
         if a.seed_pillars is not None:
@@ -1335,7 +1438,9 @@ def main():
             p = added and store.get(added)
             # this paper right away if it has an abstract (else the daily queue waits for one, ≤ 2 days);
             # v3.4.0: Hybrid drafts it and audits it (a paper the user pinned is a highlight), Draft only drafts it
-            if p and not digest_ok(p, cfg, mode):
+            if p and p.get("grp") == "ai4ic":  # v3.6.0: the AI4IC prompt (🧮 draft first)
+                digest_ai4ic(store, cfg, print, "draft" if mode == "draft" or not p.get("abstract") else "full")
+            elif p and not digest_ok(p, cfg, mode):
                 if mode == "full" and p.get("abstract"):
                     _run_digests([p], DIGEST_PROMPT, prompt_ver(cfg), _digest_payload, store, cfg, print, "pinned paper")
                 else:
@@ -1395,6 +1500,10 @@ def main():
     print(f"Anchors: {pins.sync_anchors(store, cfg)} pinned as 🏛️ Classic / Anchor")
     print(f"Beyond board: +{fetcher.beyond_replenish(cfg, store, week)} from the pool")
     if ai4ic.enabled(cfg):
+        try:  # v3.7.0: refs / key prior work, citation trail, preprint → venue lineage (never fails the daily run)
+            relations.ai4ic_links(cfg, store, today, week, print)
+        except Exception as e:
+            print(f"AI4IC relations failed (retried next run): {e}", file=sys.stderr)
         print(f"AI4IC board: +{ai4ic.replenish(cfg, store, week)} from the pool")
 
     ieee_q =("status='candidate' AND week=? AND grp='ieee'", (week,))
@@ -1423,7 +1532,7 @@ def main():
     synth = ""
     if final and (papers or catch) and mode != "draft":
         try:
-            synth = synthesis(store, cfg, week, papers + catch, beyond, notes, a.finalize, print)
+            synth = synthesis(store, cfg, week, papers + catch, beyond, notes, a.finalize, print, ai_board)
         except Exception as e:
             synth = f"> ❌ Synthesis failed: {e}"
 

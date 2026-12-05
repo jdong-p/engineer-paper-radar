@@ -240,7 +240,7 @@ def _row(p, cfg):
     return (f"| {_cell(str(p.get('published') or '')[:10])} | {p['venue']} | "
             f"[{_cell(fetcher.tidy_tex(p['title']))}](https://doi.org/{p['doi']}) | {_cell(_first_last(p))} | {silicon(p, cfg)} | "
             f"{PIN_TAG.get(p.get('pin'), p['status'])}{' · W' + p['week'][-2:] if p.get('week') else ''}"
-            f"{' · 📈 Ext.' if p.get('lineage') else ''}{' · 🏺 ' + _cell(p['retired_pillar']) if p.get('retired_pillar') else ''}"
+            f"{_lin_tag(p)}{' · 🏺 ' + _cell(p['retired_pillar']) if p.get('retired_pillar') else ''}"
             f" | {_cell(note + key_numbers(p))} | "
             f"{curation.boxes(p['doi'], curation.mark_of(p), table=True)} |")
 
@@ -328,13 +328,25 @@ def bib_key(p, keys):
     return key
 
 
+def _lin_tag(p):
+    """' · 📈 Ext.' (conference ↔ journal), v3.7.0 ' · 📈 Venue ver.' (🤖 AI4IC arXiv preprint ↔ formal venue)."""
+    t = {l.get("type") for l in p.get("lineage") or []}
+    pub = {"published_version_of", "has_published_version"}
+    return (" · 📈 Ext." if t - pub else "") + (" · 📈 Venue ver." if t & pub else "")
+
+
 def write_bib(papers, path):
     seen, keys, out = set(), set(), []
     for p in sorted(papers, key=lambda p: p["doi"]):
         if p["doi"] in seen:
             continue
         seen.add(p["doi"])
-        out.append(bib_entry(p, bib_key(p, keys)))
+        e = bib_entry(p, bib_key(p, keys))
+        up = next((l for l in p.get("lineage") or [] if l.get("type") == "has_published_version"), None)
+        if up:  # v3.7.0 🤖 AI4IC: an arXiv preprint whose formal venue version is out (text outside @entries is ignored)
+            e = (f"% Formal venue version available: {fetcher.tidy_tex(str(up.get('venue') or ''))} {up.get('year') or ''}, "
+                 f"doi {up['doi']} (switch this @misc to the published paper)\n") + e
+        out.append(e)
     Path(path).write_text("% Engineer Paper Radar — generated automatically, do not edit by hand\n\n" + "\n\n".join(out) + "\n",
                           encoding="utf-8")
     return len(out)

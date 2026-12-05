@@ -13,9 +13,13 @@ per run; until then (or in another process) the boosters are simply off and the 
                 8 🗄️ archived papers the negatives are topped up (to taste_max_negatives, 24) with passed-over
                 papers: reported in a finalized week, never marked, cited or pinned, lowest score and oldest
                 first, each counting taste_implicit_weight (0.5) of an explicit archive.
+  AI4IC taste (v3.6.0): a separate model for the 🤖 AI4IC board (grp 'ai4ic'), trained only on AI4IC marks
+                (✅ / ⭐ / 📌 vs 🗄️ + passed-over reported board papers ×0.5) once ≥ ai4ic_taste_min_examples (4) of
+                each exist; ai4ic.score adds it as 'taste:±N'. 0 until then (clean cold start). The pillar model
+                above leaves AI4IC papers out, so P1–P4 never learn from the side board.
 Settings (config.json → "scoring", all optional): title_multiplier (1.5, used by fetcher.score), coupling_bonus
 (3), coupling_min_shared (2), taste_min_examples (8), taste_max_negatives (24), taste_implicit_weight (0.5),
-taste (true).
+taste (true), ai4ic_taste_min_examples (4).
 """
 
 from __future__ import annotations
@@ -24,7 +28,8 @@ import math
 import re
 from collections import Counter
 
-CTX = {"core": [], "model": None, "pos": 0, "neg": 0, "implicit": 0}
+CTX = {"core": [], "model": None, "pos": 0, "neg": 0, "implicit": 0,
+       "ai4ic_model": None, "ai4ic_pos": 0, "ai4ic_neg": 0, "ai4ic_implicit": 0}
 STOP = set("""a an and are as at be been by can for from has have in into is it its of on or our over such that the
 their them then there these this those to under using via was we were which while with within without both new also
 paper results result show shows shown proposed propose present presents presented based work approach method methods
@@ -38,7 +43,8 @@ def settings(cfg):
             "coupling_min_shared": sc.get("coupling_min_shared", 2), "taste_min_examples": sc.get("taste_min_examples", 8),
             "taste_max_negatives": sc.get("taste_max_negatives", 24),
             "taste_implicit_weight": sc.get("taste_implicit_weight", 0.5),
-            "taste": sc.get("taste", True) is not False}
+            "taste": sc.get("taste", True) is not False,
+            "ai4ic_taste_min_examples": sc.get("ai4ic_taste_min_examples", 4)}
 
 
 def tokens(p):
@@ -51,6 +57,8 @@ POS_SQL = "user_mark='selected' OR cited=1 OR pin IS NOT NULL"
 NEG_SQL = "user_mark='archived' AND COALESCE(cited,0)=0 AND pin IS NULL"
 # passed over: shown in a finalized week and left alone (no ✅ ⭐ 🗄️ 📌): implicit negatives for the cold start
 IMPLICIT_SQL = "status='reported' AND COALESCE(user_mark,'normal')='normal' AND COALESCE(cited,0)=0 AND pin IS NULL"
+NOT_AI = "COALESCE(grp,'ieee')!='ai4ic'"  # v3.6.0: the pillar taste model leaves the 🤖 AI4IC board out
+AI = "grp='ai4ic'"
 
 
 def train(pos, neg, alpha=1.0, implicit=(), weight=0.5):
@@ -104,11 +112,11 @@ def prepare(store, cfg, log=print):
     sql = POS_SQL + (f" OR lower(doi) IN ({','.join('?' * len(anchors))})" if anchors else "")
     core = store.where(sql, tuple(anchors))
     CTX["core"] = [(p["doi"], frozenset(p.get("refs") or [])) for p in core if len(p.get("refs") or []) >= 3]
-    pos, neg = store.where(POS_SQL), store.where(NEG_SQL)
+    pos, neg = store.where(f"({POS_SQL}) AND {NOT_AI}"), store.where(f"({NEG_SQL}) AND {NOT_AI}")
     need = st["taste_min_examples"]
     implicit = []
     if len(neg) < need and len(pos) >= need:  # cold start: top up with passed-over papers
-        implicit = store.where(f"{IMPLICIT_SQL} ORDER BY score ASC, first_seen ASC LIMIT ?",
+        implicit = store.where(f"({IMPLICIT_SQL}) AND {NOT_AI} ORDER BY score ASC, first_seen ASC LIMIT ?",
                                (max(0, st["taste_max_negatives"] - len(neg)),))
     CTX["pos"], CTX["neg"], CTX["implicit"] = len(pos), len(neg), len(implicit)
     on = st["taste"] and len(pos) >= need and len(neg) + len(implicit) >= need
@@ -117,11 +125,38 @@ def prepare(store, cfg, log=print):
     log(f"Scoring v3: coupling core {len(CTX['core'])} papers; taste model "
         + (f"on ({len(pos)}+ / {neg_txt}, {len(CTX['model']['llr'])} words)" if CTX["model"]
            else f"off ({len(pos)}+ / {neg_txt}; needs {need} of each)"))
+    prepare_ai4ic(store, cfg, log)
     return CTX
 
 
+def prepare_ai4ic(store, cfg, log=print):
+    """v3.6.0: the 🤖 AI4IC taste model, from AI4IC marks only: ✅ / ⭐ / 📌 positives vs 🗄️ archived plus
+    passed-over reported board papers (×taste_implicit_weight); on once both sides reach ai4ic_taste_min_examples."""
+    st = settings(cfg)
+    if not (cfg.get("ai4ic") or {}).get("enabled") or not st["taste"]:
+        CTX.update(ai4ic_model=None, ai4ic_pos=0, ai4ic_neg=0, ai4ic_implicit=0)
+        return None
+    need = st["ai4ic_taste_min_examples"]
+    pos, neg = store.where(f"({POS_SQL}) AND {AI}"), store.where(f"({NEG_SQL}) AND {AI}")
+    implicit = store.where(f"({IMPLICIT_SQL}) AND {AI} ORDER BY score ASC, first_seen ASC LIMIT ?",
+                           (max(0, st["taste_max_negatives"] - len(neg)),))
+    w = st["taste_implicit_weight"]
+    on = len(pos) >= need and len(neg) + len(implicit) >= need
+    CTX.update(ai4ic_model=train(pos, neg, implicit=implicit, weight=w) if on else None,
+               ai4ic_pos=len(pos), ai4ic_neg=len(neg), ai4ic_implicit=len(implicit))
+    log(f"Scoring v3: 🤖 AI4IC taste model " + (f"on ({len(pos)}+ / {len(neg)}− + {len(implicit)} passed over)" if on
+        else f"off ({len(pos)}+ / {len(neg)}− + {len(implicit)} passed over; needs {need} of each)"))
+    return CTX["ai4ic_model"]
+
+
+def ai4ic_taste(p):
+    """−2 … +4 for an AI4IC paper from the AI4IC model; 0 until prepare_ai4ic() trained one."""
+    m = CTX.get("ai4ic_model")
+    return taste(p, m) if m else 0
+
+
 def reset():
-    CTX.update(core=[], model=None, pos=0, neg=0, implicit=0)
+    CTX.update(core=[], model=None, pos=0, neg=0, implicit=0, ai4ic_model=None, ai4ic_pos=0, ai4ic_neg=0, ai4ic_implicit=0)
 
 
 def extra(p, cfg):
