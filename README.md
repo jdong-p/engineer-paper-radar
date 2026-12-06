@@ -1,4 +1,4 @@
-# 📡 Engineer Paper Radar (v3.8.2)
+# 📡 Engineer Paper Radar (v3.8.3)
 
 **A free, local radar for new engineering and science papers, tuned to your own research.**
 
@@ -34,6 +34,13 @@ bioRxiv / medRxiv）** 以及 **化学与材料**。纯 Python 标准库：无�
 ## ✨ What's new in v3.8.1
 *v3.8.1 亮点*
 
+> **v3.8.3 (fix):** **✨ AI Refine works again and queues.** Since v3.4.0 the server dropped the paper's DOI, so
+> the dashboard button ran `--refine=<doi>` and stopped at once. Now each click joins a queue on the radar server
+> (up to 20 papers, one after another; a click while the 07:00 run or another job runs waits for it instead of
+> "busy"), and the button follows its paper: ⏳ queued #2 → ⏳ refining → ✅ refined (reload) or ❌ with the reason
+> and a retry, also after a reload or from another tab. ⏹ Stop empties the queue.\
+> v3.8.3 修复：✨ AI Refine 恢复可用，并支持排队（多篇论文依次精炼，按钮显示排队位置与结果）。
+>
 > **v3.8.2 (hotfix):** the 🤖 AI4IC collection (daily run and `--ai4ic-scan`) no longer stops with
 > `KeyError: 'weight'` under the v3.8.1 track format (the ⚡ Mixed-Signal searches now follow the track's
 > `enabled` box; a legacy `"weight"` still works). 🎛️ Sizing gains the keyword `sizing` (+3): a longer matched
@@ -1651,7 +1658,7 @@ If Engineer Paper Radar helps your research, please cite it. GitHub's **"Cite th
   author    = {jdong-p},
   title     = {{Engineer Paper Radar: Automated Literature Intelligence, Verification Filtering, and Federated Curation}},
   year      = {2026},
-  version   = {3.8.2},
+  version   = {3.8.3},
   url       = {https://github.com/jdong-p/engineer-paper-radar},
   license   = {MIT},
   note      = {Contributors: Daidingxx}

@@ -77,6 +77,8 @@ PAGE = "STARTUP.html"
 GUI_PORT = 18766
 DATA_URL = "https://github.com/jdong-p/ic-paper-radar-data.git"
 MAX_PILLARS = 9
+REFINE_MAX, REFINE_KEEP = 20, 50  # v3.8.3: ✨ AI Refine queue: at most 20 waiting; the last 50 results for the page
+REFINE_WAIT, REFINE_POLL = 2 * 3600, 15  # s: wait for the 07:00 run / a terminal run to end, polling every 15 s
 
 # editable field → its path in config.json ("data_repo" and "arxiv" are objects of such fields)
 PATHS = {"pillars": ["pillars"], "pillar_short": ["pillar_short"], "positive_keywords": ["positive_keywords"],
@@ -1366,7 +1368,7 @@ ACTIONS = {"rescore_and_seed": "▶ Run & Update Dashboard", "pull_data_repo": "
            "retire_topic": "🏺 Retire Topic Dive", "unretire_topic": "↺ Restore Topic Dive", "retire_pillar": "🏺 Retire Pillar",
            "unretire_pillar": "↺ Restore Pillar", "delete_pillar": "🗑 Delete Pillar", "drop_antique_pillar": "🗑 Drop Antique Tag",
            "self_update": "⬆️ Update Radar Now", "clone_data_repo": "📦 Clone Shared Repo",
-           "apply_schedule": "⏰ Save & Apply Friday Schedule", "refine": "✨ AI Refine (one paper)",
+           "apply_schedule": "⏰ Save & Apply Friday Schedule", "refine": "✨ AI Refine (queue)",
            "check_claude": "🔄 Re-test Sign-In & Upgrade Drafts",
            "ai4ic_refresh": "🔄 Save & Refresh AI4IC Board"}
 TOPIC_ACTIONS = ("topic_recall", "topic_dive")
@@ -1451,6 +1453,11 @@ class Jobs:
         self.cancelled = False  # v3.3.2: ⏹ Stop / Unlock ends the job (no further steps of its plan)
         self.st = {"id": 0, "action": None, "running": False, "rc": None, "lines": [], "base": 0,
                    "started": None, "finished": None}
+        # v3.8.3: ✨ AI Refine queue: DASHBOARD.html clicks wait here and run one after another in one refine job
+        self.rq = []  # DOIs waiting
+        self.rcur = None  # the DOI being refined now
+        self.rdone = {}  # doi → {"ok": bool, "t": iso, "why": str}, the last REFINE_KEEP results
+        self.rwait = False  # a thread waits for another job / an external run to end, then starts the queue
 
     def view(self, since=0):
         with self.lock:
@@ -1458,7 +1465,63 @@ class Jobs:
             i = max(int(since) - st["base"], 0)
             return {**{k: st[k] for k in ("id", "action", "running", "rc", "started", "finished")}, **{
                 "label": ACTIONS.get(st["action"] or "", ""), "lines": st["lines"][i:],
-                "next": st["base"] + len(st["lines"])}}
+                "next": st["base"] + len(st["lines"]),
+                "refine": {"queue": list(self.rq), "current": self.rcur, "done": dict(self.rdone)}}}
+
+    def queue_refine(self, doi):
+        """v3.8.3: add one DOI to the ✨ AI Refine queue → its place (1 = refining now or next …). A DOI already
+        waiting or running keeps its place. Starts the queue now, or as soon as the running job / run ends."""
+        with self.lock:
+            if doi == self.rcur:
+                return 1
+            if doi not in self.rq:
+                if len(self.rq) >= REFINE_MAX:
+                    raise ValueError(f"✨ AI Refine queue is full ({REFINE_MAX} papers waiting): try again later")
+                self.rq.append(doi)
+                self.rdone.pop(doi, None)
+            pos = self.rq.index(doi) + (1 if self.rcur else 0) + 1
+        self._kick()
+        return pos
+
+    def _refine_result(self, doi, ok, why=""):
+        with self.lock:
+            self.rdone[doi] = {"ok": ok, "t": datetime.now().isoformat(timespec="seconds"), "why": why}
+            while len(self.rdone) > REFINE_KEEP:
+                del self.rdone[next(iter(self.rdone))]
+
+    def _kick(self):
+        """Start the refine job if DOIs wait and the radar is free; else (once) wait for it in a thread."""
+        with self.lock:
+            if not self.rq or self.st["running"] or self.rwait:
+                return
+        if external_run(self):
+            with self.lock:
+                self.rwait = True
+            threading.Thread(target=self._wait_free, daemon=True).start()
+            return
+        try:
+            self.start("refine", {})
+        except RuntimeError:  # another job started in between: its end kicks the queue again
+            pass
+
+    def _wait_free(self):
+        """The 07:00 run / a terminal holds .run.lock: poll until it ends (≤ REFINE_WAIT s), then start the queue."""
+        t0 = time.time()
+        try:
+            while time.time() - t0 < REFINE_WAIT:
+                time.sleep(REFINE_POLL)
+                if not self.view()["running"] and not external_run(self):
+                    break
+            else:
+                with self.lock:
+                    left, self.rq = self.rq, []
+                for d in left:
+                    self._refine_result(d, False, "the radar stayed busy (another run): click again later")
+                return
+        finally:
+            with self.lock:
+                self.rwait = False
+        self._kick()
 
     def log(self, line):
         with self.lock:
@@ -1488,6 +1551,10 @@ class Jobs:
         if not running:
             return False
         self.cancelled = True
+        with self.lock:  # v3.8.3: ⏹ Stop also empties the ✨ AI Refine queue
+            left, self.rq = self.rq, []
+        for d in left:
+            self._refine_result(d, False, "stopped (Stop / Unlock)")
         pid = self.child
         if pid:
             kill_tree(pid)
@@ -1546,7 +1613,30 @@ class Jobs:
         try:
             if action == "pull_data_repo" and opts.get("clone_url"):
                 rc = self._clone(opts)
-            if not rc:
+            if action == "refine":  # v3.8.3: drain the ✨ AI Refine queue, one briefing.py --refine per paper
+                if opts.get("doi"):
+                    with self.lock:
+                        if opts["doi"] not in self.rq:
+                            self.rq.insert(0, opts["doi"])
+                while not self.cancelled:
+                    with self.lock:
+                        if not self.rq:
+                            break
+                        self.rcur = doi = self.rq.pop(0)
+                    try:
+                        r = self._proc([python_exe(), "-u", str(HERE / "briefing.py"), "--refine=" + doi],
+                                       f"python briefing.py --refine={doi}")
+                    except Exception as e:
+                        self.log(f"[ERROR] {e}")
+                        r = 1
+                    finally:
+                        with self.lock:
+                            self.rcur = None
+                    self.log(f"(exit {r})")
+                    self._refine_result(doi, r == 0, "" if r == 0 else
+                                        "stopped" if self.cancelled else "no digest in Claude's answer: try again")
+                    rc = r or rc
+            elif not rc:
                 for args in plan(action, load_cfg(), opts):
                     if self.cancelled:
                         break
@@ -1575,6 +1665,7 @@ class Jobs:
                 write_startup(load_cfg(), log=lambda m: None)  # the status on the static page, after the job
             except Exception:
                 pass
+            self._kick()  # v3.8.3: ✨ AI Refine clicks queued during this job start now
 
 
 def kill_tree(pid):
@@ -1807,6 +1898,14 @@ def api_post(path, req, jobs):
             action = req.get("action")
             if action not in ACTIONS:
                 return 400, {"ok": False, "error": f"unknown action {action!r}"}
+            if action == "refine":  # v3.4.0 ✨ AI Refine: the Claude CLI and one DOI (v3.8.3: queued, never "busy")
+                doi = str(req.get("doi") or "").strip().lower()
+                if not DOI_RX.match(doi):
+                    return 400, {"ok": False, "error": "refine: a DOI like 10.1109/jssc.2026.1234567"}
+                if not has_claude(load_cfg()):
+                    return 400, {"ok": False, "error": "✨ AI Refine needs the Claude CLI (none found on this machine)"}
+                pos = jobs.queue_refine(doi)
+                return 200, {"ok": True, "queued": pos, "job": jobs.view(10 ** 9)}
             if jobs.view()["running"]:  # a double click, or a second tab
                 return 409, {"ok": False, "error": "already_running", "already_running": True, "job": jobs.view()}
             ext = external_run(jobs)
@@ -1823,13 +1922,6 @@ def api_post(path, req, jobs):
                 return 400, {"ok": False, "error": "🔄 Refresh AI4IC Board: switch the 🤖 AI4IC board on first (Step 6)"}
             if action == "check_claude" and not has_claude(load_cfg()):
                 return 400, {"ok": False, "error": "🔄 Re-test needs the Claude CLI (none found on this machine)"}
-            if action == "refine":  # v3.4.0: ✨ AI Refine needs the Claude CLI and one DOI
-                doi = str(req.get("doi") or "").strip().lower()
-                if not DOI_RX.match(doi):
-                    return 400, {"ok": False, "error": "refine: a DOI like 10.1109/jssc.2026.1234567"}
-                if not has_claude(load_cfg()):
-                    return 400, {"ok": False, "error": "✨ AI Refine needs the Claude CLI (none found on this machine)"}
-                req["doi"] = doi
             if action in TOPIC_ACTIONS:  # v3.0.6: 🔎 Topic Deep-Dive & Local Recall
                 qq = re.sub(r"\s+", " ", str(req.get("query") or "")).strip()
                 if not 3 <= len(qq) <= 300 or not re.search(r"[^\W\d_]{2}", qq):
@@ -1884,7 +1976,7 @@ def api_post(path, req, jobs):
                     return 400, {"ok": False, "error": "add_pillar: anchors must be up to 10 DOIs"}
             job = jobs.start(action, {k: req.get(k) for k in ("clone_url", "clone_dir", "spec", "query", "zero", "slug",
                                                               "min_year", "split_year", "title", "spec", "replace",
-                                                              "pillar", "anchors", "key")})
+                                                              "pillar", "anchors", "key", "doi")})
             return 200, {"ok": True, "changed": changed, "job": job}
     except ValueError as e:
         return 400, {"ok": False, "error": str(e)}
@@ -2286,7 +2378,7 @@ def render(data):
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=5">
 <title>{NAME} — Setup &amp; Control Center</title><style>{html_renderer.CSS}{CSS}</style></head>
-<body class="ccp"><header class="bar"><h1>⚙️ Setup &amp; Control Center <span class="muted small">v3.8.2</span></h1>
+<body class="ccp"><header class="bar"><h1>⚙️ Setup &amp; Control Center <span class="muted small">v3.8.3</span></h1>
 <span id="mode" class="btn pill" title="">⏳ Connecting…</span>
 <span id="dirty" class="dirty" hidden>● unsaved changes</span>
 <button class="btn sec" onclick="theme()" title="light/dark">◐</button></header>
@@ -4221,7 +4313,7 @@ const BIBTEX = `@software{jdong_engineer_paper_radar_2026,
   author    = {jdong-p},
   title     = {{Engineer Paper Radar: Automated Literature Intelligence, Verification Filtering, and Federated Curation}},
   year      = {2026},
-  version   = {3.8.2},
+  version   = {3.8.3},
   url       = {https://github.com/jdong-p/engineer-paper-radar},
   license   = {MIT},
   note      = {Contributors: Daidingxx}

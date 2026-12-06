@@ -67,6 +67,7 @@ Instructions for an AI agent (Claude Code) opened in this folder:
   v3.8.0: 5 tracks incl. ⚡ mixed_signal, per_track_size 5 → 25 board slots, grouped by track;
   v3.8.1: +1 … +5 keyword weights per track, one primary track per paper, max_per_track 5 as a ceiling
   with min_score 10 / min_track_score 4 floors, never padded; v3.8.2: hotfix, the ⚡ searches follow
-  the track's enabled flag, 🎛️ sizing + "sizing": 3).
+  the track's enabled flag, 🎛️ sizing + "sizing": 3; v3.8.3: ✨ AI Refine gets its DOI again and
+  queues on the server, control_center.Jobs.queue_refine / GET /api/job "refine").
 - If `paper_store.sqlite` is missing or empty, say so: the user can request the pre-built database from
   the author (README.md, Step 1) or build one with weekly runs and `--topic` dives.

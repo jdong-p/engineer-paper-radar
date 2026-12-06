@@ -280,21 +280,55 @@ function setNote(doi, note) {
   if (LIVE) flush(); else autoWriteFile();
 }
 // v3.4.0: ✨ AI Refine — one full Claude digest for this paper (radar server → /api/run refine → briefing.py --refine)
+// v3.8.3: clicks join the server's queue (one paper after another) and the button follows its place
 function refineLine(p) {
   if (!p.dsrc) return '';
   const conf = p.dconf != null ? ` · draft confidence ${Number(p.dconf).toFixed(2)}` : '';
-  const btn = (RO || /✨|🤖/.test(p.dsrc)) ? '' : ` <button class="refine" data-refine="${p.doi}" onclick="refine(this)" ` +
-    `title="A full Claude digest for this paper (about 1,000 tokens)">✨ AI Refine</button>`;
+  const btn = (RO || /✨|🤖/.test(p.dsrc)) ? '' : ` <button class="refine" data-refine="${p.doi}" onclick="refine(this)"${/run|wait/.test(refineState(p.doi)[0]) ? ' disabled' : ''} ` +
+    `title="A full Claude digest for this paper (about 1,000 tokens). Click several papers: they queue and run one after another.">${refineLabel(p.doi)}</button>`;
   return `<p class="muted small">${p.dsrc}${conf}${btn}</p>`;
+}
+// v3.8.3: the server's ✨ AI Refine queue ({queue, current, done}); clicks made on this page wait in RMINE until done
+let RQ = {queue: [], current: null, done: {}}, RMINE = new Set(), RTIMER = null, RDONE_SEEN = new Set();
+function refineState(doi) {
+  if (RQ.current === doi) return ['run', '⏳ refining with Claude… (usually under a minute)'];
+  const i = RQ.queue.indexOf(doi);
+  if (i >= 0) return ['wait', `⏳ queued #${i + 1 + (RQ.current ? 1 : 0)}`];
+  const d = RMINE.has(doi) || RDONE_SEEN.has(doi) ? RQ.done[doi] : null;
+  if (d) return d.ok ? ['ok', '✅ refined: reload the page to read it'] : ['fail', '❌ ' + (d.why || 'failed') + ' · ✨ retry'];
+  return ['', '✨ AI Refine'];
+}
+function refineLabel(doi) { return refineState(doi)[1]; }
+function paintRefine() {
+  document.querySelectorAll('button.refine[data-refine]').forEach(b => {
+    const [s, t] = refineState(b.dataset.refine);
+    b.textContent = t; b.disabled = s === 'run' || s === 'wait';
+    b.onclick = s === 'ok' ? () => location.reload() : () => refine(b);
+  });
+}
+async function refinePoll() {
+  if (!LIVE) return;
+  try {
+    const r = await (await fetch(LIVE + '/api/job?since=999999999', {headers: hdr(), cache: 'no-store'})).json();
+    if (r.ok && r.refine) RQ = r.refine;
+  } catch (e) { /* the next poll */ }
+  for (const d of RMINE) if (RQ.done[d] && RQ.current !== d && !RQ.queue.includes(d)) { RMINE.delete(d); RDONE_SEEN.add(d); }
+  [...RQ.queue, RQ.current].forEach(d => d && RDONE_SEEN.add(d));  // queued from another tab / phone: show it too
+  paintRefine();
+  clearTimeout(RTIMER);
+  if (RMINE.size || RQ.queue.length || RQ.current) RTIMER = setTimeout(refinePoll, 4000);
 }
 async function refine(b) {
   const doi = b.dataset.refine;
+  if (refineState(doi)[0] === 'ok') { location.reload(); return; }
   if (!LIVE) { b.replaceWith(Object.assign(document.createElement('code'), {textContent: 'python briefing.py --refine ' + doi})); return; }
-  b.disabled = true; b.textContent = '⏳ refining…';
+  b.disabled = true; b.textContent = '⏳ queuing…';
   try {
     const r = await (await fetch(LIVE + '/api/run', {method: 'POST', headers: hdr(), body: JSON.stringify({action: 'refine', doi})})).json();
-    b.textContent = r.ok ? '⏳ running: reload the page in about a minute' : '❌ ' + (r.already_running ? 'the radar is busy, try again later' : r.error);
-    if (!r.ok) b.disabled = false;
+    if (!r.ok) { b.textContent = '❌ ' + r.error; b.disabled = false; return; }
+    RMINE.add(doi); delete RQ.done[doi];
+    if (r.job && r.job.refine) RQ = r.job.refine;
+    paintRefine(); refinePoll();
   } catch (e) { b.textContent = '❌ the radar server did not answer'; b.disabled = false; }
 }
 function noteState(doi) {
@@ -364,6 +398,7 @@ async function probe() {
       }
       LIVE = base; PROBED = true; persist(); pill(); refreshBars(); if (window.onMarkChange) window.onMarkChange(null);
       if (window.onLive) window.onLive();  // the dashboard syncs its shared settings (bar layout)
+      refinePoll();  // v3.8.3: ✨ AI Refine papers queued from any tab / the phone show their place
       if (pending()) flush();
       return;
     } catch (e) { /* try the next host */ }
