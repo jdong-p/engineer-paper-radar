@@ -43,6 +43,9 @@ v3.8.0:
   per_track_size × active tracks adds that many flexible slots; a config with only board_size (no per_track_size)
   keeps its total, split evenly (ceil(board_size / active tracks) per track).
 
+v3.8.2 (hotfix): _ms_on() reads the track's enabled flag (v3.8.1 dropped "weight", so the daily collect raised
+KeyError); 🎛️ Sizing + "sizing" (+3; a longer matched phrase such as 'circuit sizing' masks it, so no double count).
+
 v3.8.1, concise and selective (like the Weekly Report pillars and 🌍 Beyond IEEE):
   Weighted keywords: ai4ic.tracks.<key> = {"enabled": bool, "keywords": {keyword: 1…5}} (a legacy
   {"weight": W, "keywords": [...]} track still loads: weight 0 = off, each keyword takes its TRACKS seed weight, else 3).
@@ -181,7 +184,7 @@ TRACKS = {
     "sizing": ("🎛️", "Sizing & Optimization", {
         "sizing optimization": 5, "transistor sizing": 5, "circuit sizing": 5, "analog sizing": 5, "closed-loop sizing": 5,
         "device sizing": 4, "sizing optimizer": 4, "Bayesian optimization": 4, "gm/Id": 4, "PVT": 4,
-        "operating point": 3, "surrogate model": 3, "parameter optimization": 3, "iterating on circuits": 3,
+        "sizing": 3, "operating point": 3, "surrogate model": 3, "parameter optimization": 3, "iterating on circuits": 3,
         "active learning": 2, "design space exploration": 2,
         "circuit optimization": 1}),
     "schematic": ("📐", "Schematic & Netlist", {
@@ -572,7 +575,9 @@ def cites_core(p):
 # ---------- sources ----------
 
 def _ms_on(cfg):
-    return any(t["k"] == "mixed_signal" and _num(t["weight"], 0, 10, 0) for t in tracks_of(cfg))
+    """v3.8.2: the ⚡ track's extra arXiv / OpenAlex searches run while it is enabled (tracks_of reads a legacy
+    {"weight": W} track as enabled = W > 0; tracks carry no "weight" since v3.8.1)."""
+    return any(t["k"] == "mixed_signal" and t["enabled"] for t in tracks_of(cfg))
 
 
 def _venues(c):

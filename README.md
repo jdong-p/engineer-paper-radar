@@ -1,4 +1,4 @@
-# 📡 Engineer Paper Radar (v3.8.1)
+# 📡 Engineer Paper Radar (v3.8.2)
 
 **A free, local radar for new engineering and science papers, tuned to your own research.**
 
@@ -33,6 +33,13 @@ bioRxiv / medRxiv）** 以及 **化学与材料**。纯 Python 标准库：无�
 
 ## ✨ What's new in v3.8.1
 *v3.8.1 亮点*
+
+> **v3.8.2 (hotfix):** the 🤖 AI4IC collection (daily run and `--ai4ic-scan`) no longer stops with
+> `KeyError: 'weight'` under the v3.8.1 track format (the ⚡ Mixed-Signal searches now follow the track's
+> `enabled` box; a legacy `"weight"` still works). 🎛️ Sizing gains the keyword `sizing` (+3): a longer matched
+> phrase such as `circuit sizing` masks it, so nothing counts twice, and sizing papers whose title says only
+> "…Sizing" file under 🎛️ Sizing. The 📖 Cite dialog shows the current version.\
+> v3.8.2 修复：AI4IC 每日采集在 v3.8.1 新格式下不再报错；🎛️ Sizing 增加关键词 `sizing`（+3）。
 
 1. **🎯 A concise, selective 🤖 AI4IC board (v3.8.1):** each paper now belongs to **one primary track**, the enabled
    track with the most keyword points (ties: more title hits, then track order), like a Weekly Report pillar. The
@@ -1644,7 +1651,7 @@ If Engineer Paper Radar helps your research, please cite it. GitHub's **"Cite th
   author    = {jdong-p},
   title     = {{Engineer Paper Radar: Automated Literature Intelligence, Verification Filtering, and Federated Curation}},
   year      = {2026},
-  version   = {3.8.1},
+  version   = {3.8.2},
   url       = {https://github.com/jdong-p/engineer-paper-radar},
   license   = {MIT},
   note      = {Contributors: Daidingxx}
