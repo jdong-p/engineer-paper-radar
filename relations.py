@@ -446,8 +446,9 @@ def ai4ic_lineage(cfg, store, today, week, log=print, online=True):
     AI4IC preprint (on the board, reported, 🏛️ / 📌, ✅ or ⭐): the store first (FTS on the title), then one OpenAlex
     title search per preprint (online, at most once per VENUE_RECHECK_DAYS). A match is linked both ways (preprint
     `has_published_version`, venue `published_version_of` with the preprint's abstract as the precursor, so its
-    digest gets a '📈 Preprint → Venue Delta' bullet); a venue paper in the AI4IC pool joins the board (outside
-    board_size), never hidden behind the old preprint row. A venue paper on a pillar keeps its own lineage (only the
+    digest gets a '📈 Preprint → Venue Delta' bullet); a venue paper in the AI4IC pool joins the board, never hidden
+    behind the old preprint row (v3.8.1: only under the board's own rule, ai4ic.admit: score ≥ min_score, ≥
+    min_track_score keyword points and its primary track below max_per_track; else replenish picks it up later). A venue paper on a pillar keeps its own lineage (only the
     preprint is linked). Returns #new links."""
     import ai4ic
     found, search_ok = 0, online
@@ -497,9 +498,10 @@ def ai4ic_lineage(cfg, store, today, week, log=print, online=True):
                 upd["digest_ver"] = None  # re-digest with the 📈 Preprint → Venue Delta bullet
                 if str(old.get("digest_src") or "").startswith("draft"):
                     upd["digest"] = None  # a 🧮 draft is re-drafted with its 0-token delta line
-            if old["status"] == "pool" and (old.get("user_mark") or "normal") == "normal":
-                upd.update(status="candidate", week=week)  # the venue version joins the board next to its preprint
             store.update(old["doi"], upd)
+            if old["status"] == "pool" and ai4ic.admit(store.get(old["doi"]), cfg, store, week):  # v3.8.1: capped
+                log(f"  AI4IC board +1 [{ai4ic.TRACK_SHORT.get(ai4ic.track_of(old, cfg), '-')}]: venue version "
+                    f"{old['doi']} next to its preprint")
         found += 1
         log(f"  AI4IC lineage: arXiv {P['doi']} → {old.get('venue_name') or old['venue']} {old['doi']} ({sig}: {why})"
             + (" · ⭐ preprint: switch cite.bib to the venue version" if P.get("cited") else ""))

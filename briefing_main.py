@@ -831,7 +831,10 @@ def _ai4ic_card(i, p, today, notes, level="###"):
     pick = lambda pre: ", ".join(h.split(":", 1)[1] for h in hs if h.startswith(pre))
     tags = " · ".join(f"{lab} {pick(pre)}" for lab, pre in (("AI:", "ai:"), ("task:", "task:"), ("rigour:", "rigour:"))
                       if pick(pre))
-    trk = " ".join(TRACK_BADGE.get(t, t) for t in ai4ic.track_tags(hs))  # v3.6.0 engineering tracks
+    # v3.6.0 engineering tracks; v3.8.1: the primary track's badge, the other matched tracks as a quiet 'also'
+    tt = ai4ic.track_tags(hs)
+    trk = (TRACK_BADGE.get(tt[0], tt[0]) + (" (also " + ", ".join(ai4ic.TRACK_SHORT.get(t, t) for t in tt[1:]) + ")"
+                                             if tt[1:] else "")) if tt else ""
     tags = (trk + " · " if trk else "") + tags
     pre = " · 📝 preprint" if p["doi"].startswith("10.48550/") else ""
     L = [f"{level} 🤖 {i}. {p['title']}" + (" 🆕" if p["first_seen"] == today.isoformat() else ""),
@@ -858,12 +861,12 @@ def ai4ic_board_md(store, cfg, today, dry=False):
     pool = store.where("grp='ai4ic' AND status='pool'")
     L = [f"# 🤖 AI4IC Board: AI for Analog & Mixed-Signal IC Design", "",
          f"> Updated {datetime.now():%a %d %b %Y %H:%M}{' (dry run)' if dry else ''} · {len(board)} on the board · "
-         f"{len(pinned)} 🏛️ pinned · {len(pool)} in the pool · {ai4ic.quota(cfg)[0]} per track · "
+         f"{len(pinned)} 🏛️ pinned · {len(pool)} in the pool · ≤ {ai4ic.quota(cfg)[0]} per track · "
          f"[Dashboard](DASHBOARD.html#ai4ic) · "
          f"[Tune AI4IC Focus](STARTUP.html#ai4ic)", "",
          "_A rolling side board, not a pillar and not part of the weekly report: papers passed the AI4IC gate (AI "
          "method + IC-design task, digital-only work excluded) and are ranked by rigour (SPICE, PDK, silicon, open "
-         "code, benchmarks) and your engineering tracks. Tick ✅ / ⭐ / 🗄️ here or on the dashboard._", ""]
+         "code, benchmarks) and your weighted track keywords. Tick ✅ / ⭐ / 🗄️ here or on the dashboard._", ""]
     ups = relations.cite_upgrades(store)
     if ups:
         L += ["> 📈 **Formal venue version available for cite.bib:** " + " · ".join(
@@ -877,17 +880,18 @@ def ai4ic_board_md(store, cfg, today, dry=False):
         L += ["## 🏛️ Pinned anchors", ""]
         for i, p in enumerate(pinned, 1):
             L += _ai4ic_card(f"A{i}", p, today, notes)
-    # v3.8.0: one sub-heading per Engineering Focus Track; each paper once, under the track whose slot it fills
+    # v3.8.0: one sub-heading per Engineering Focus Track; v3.8.1: each paper once, under its one primary track
     per, act, total = ai4ic.quota(cfg)
-    sl = ai4ic.slots(store)
+    ms, mts = ai4ic.floors(cfg)
     groups, other = {t["k"]: [] for t in ai4ic.tracks_of(cfg)}, []
     for p in board:
-        k = ai4ic.slot_of(p, cfg, sl)
+        k = ai4ic.track_of(p, cfg)
         (groups[k] if k in groups else other).append(p)
     L += ["## 🤖 Board", "",
-          f"_{per} per track × {len(act)} active track{'s' if len(act) != 1 else ''} = {total} open slots. Each paper is "
-          "listed once, under the track whose slot it fills, with all its track badges; ✅ / ⭐ / 🗄️ frees the slot for "
-          "the next paper of that track._", ""]
+          f"_At most {per} unreviewed papers per track ({len(act)} track{'s' if len(act) != 1 else ''} on, ≤ {total}), "
+          f"never padded: only papers with score ≥ {ms:g} and ≥ {mts:g} keyword points. Each paper is listed once, "
+          "under its primary track (the most keyword points); ✅ / ⭐ / 🗄️ lets the next eligible paper of that track "
+          "in._", ""]
     if not board:
         L += ["_The board is empty: the next run (or `--ai4ic-scan`) refills it from the pool._", ""]
     n = 0
@@ -898,15 +902,15 @@ def ai4ic_board_md(store, cfg, today, dry=False):
         if not ps and not on:
             continue
         L += [f"### {t['icon']} {t['heading']}", "",
-              (f"_{undoc(ps)} / {per} open slots filled_" if on else "_weight 0: off, no slots_")
+              (f"_{undoc(ps)} / max {per}_" if on else "_track off_")
               + (f" · {len(ps) - undoc(ps)} documented" if len(ps) > undoc(ps) else ""), ""]
         if not ps:
-            L += ["_No paper on the board for this track yet: the pool has none (the next pool search may)._", ""]
+            L += [f"_No paper passes min_score {ms:g} / {mts:g} keyword points for this track yet._", ""]
         for p in ps:
             n += 1
             L += _ai4ic_card(n, p, today, notes, "####")
     if other:
-        L += ["### 🧩 Other (no active track)", ""]
+        L += ["### 🧩 Reviewed, no enabled track", ""]
         for p in other:
             n += 1
             L += _ai4ic_card(n, p, today, notes, "####")
@@ -1366,7 +1370,7 @@ def main():
         board = sorted(ai4ic.board(store), key=lambda p: -(p["score"] or 0))
         open_ = [p for p in board if (p.get("user_mark") or "normal") == "normal" and not p.get("cited")]
         for i, p in enumerate(open_, 1):
-            trk = " ".join(TRACK_BADGE.get(t, t) for t in ai4ic.track_tags(p.get("hits")))
+            trk = TRACK_BADGE.get(ai4ic.track_of(p, cfg) or "", "")  # v3.8.1: the primary track
             print(f"  {i:2d}. ({p['score']}) {p['venue']} {p['title'][:80]}" + (f"  [{trk}]" if trk else ""))
         for p in ai4ic.pinned(store):
             print(f"  🏛️ ({p['score']}) {p['venue']} {p['title'][:80]}")

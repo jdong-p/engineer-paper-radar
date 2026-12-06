@@ -42,6 +42,23 @@ v3.8.0:
   dry borrows papers that carry its badge as a secondary track. board_size is an optional ceiling: a value above
   per_track_size × active tracks adds that many flexible slots; a config with only board_size (no per_track_size)
   keeps its total, split evenly (ceil(board_size / active tracks) per track).
+
+v3.8.1, concise and selective (like the Weekly Report pillars and 🌍 Beyond IEEE):
+  Weighted keywords: ai4ic.tracks.<key> = {"enabled": bool, "keywords": {keyword: 1…5}} (a legacy
+  {"weight": W, "keywords": [...]} track still loads: weight 0 = off, each keyword takes its TRACKS seed weight, else 3).
+  A track scores the sum of its matched keywords' weights (longest phrase first, so 'library characterization' inside
+  'cell library characterization' counts once; hyphen / space / plural variants once), and a keyword in the title
+  counts scoring.title_multiplier (1.5) times. Rigour, citation trail, custom keywords, VIPs and taste stay on top.
+  Exclusive primary track (track_of()): the enabled track with the most keyword points (ties → more title hits, then
+  TRACKS order) files the paper, on the board, in AI4IC_BOARD.md and in DASHBOARD.html's Tier-2 counts; the other
+  matched tracks are secondary info only.
+  Rolling ceiling, never a forced quota (replenish()): at most max_per_track (default 5; legacy per_track_size /
+  board_size still read) unreviewed board papers per enabled track, and only papers with score ≥ min_score (10) and
+  ≥ min_track_score (4) raw keyword points (track keywords + positive custom keywords: rigour points alone never
+  promote a paper). No borrowing and no flex padding: a scarce track shows only what passes (2 / max 5). Each run
+  first sends over-cap and below-floor unreviewed candidates back to the pool (a 🏷️ note keeps one); a ✅ / ⭐ / 🗄️
+  frees a slot that the next eligible pool paper of the same track takes. A venue version found by the v3.7.0
+  lineage step (relations.ai4ic_lineage → admit()) obeys the same cap and floors.
 """
 
 from __future__ import annotations
@@ -54,7 +71,7 @@ from datetime import date, timedelta
 
 import fetcher
 
-GATE_VER = "ai4ic-gate-v3.8"  # v3.8.0: the mixed-signal / transistor-level / ULV bridge (scan_store re-scans)
+GATE_VER = "ai4ic-gate-v3.8.1"  # v3.8.0: the mixed-signal / transistor-level / ULV bridge; v3.8.1: chemistry veto
 SUFFIX = r"(?:-(?:based|driven|powered|assisted|guided|enabled|aided|generated|empowered|in-the-loop))?"
 CASE_KEEP = {"SLM", "GNN", "GNNs", "GPT", "RAG", "PEX", "PDK", "EDA", "DRC", "CIM", "PIM", "NPU", "RL", "LLM", "LLMs",
              "RTL", "HLS", "SRAM", "OTA", "LDO", "ADC", "PLL", "VCO", "AMS", "RF", "FPGA", "NoC", "MAC",
@@ -96,8 +113,11 @@ DEFAULTS = {
                     "energy-efficient inference", "MAC array", "binary neural network", "on-chip training",
                     "on-chip learning", "voice activity detector", "voice activity detection", "DCiM", "CiM",
                     "memristive", "memristor", "synapse", "synapses", "crossbar", "vector-matrix multiplication",
-                    "on-chip neural network"],
+                    "on-chip neural network",
+                    # v3.8.1: chemistry ('synthesizable analogs' of a molecule are not synthesizable analog circuits)
+                    "pharmacophore", "SMILES", "chemical space", "drug discovery", "retrosynthesis"],
     "title_exclude": ["FPGA", "NoC", "accelerator", "accelerators", "tutorial", "quantum", "Table of Contents",
+                      "molecular", "molecule", "drug", "protein",  # v3.8.1: chemistry / biology
                       "survey"],
     "strong_anchor": ["transistor sizing", "device sizing", "circuit sizing", "netlist", "SPICE", "Spectre", "ngspice",
                       "topology synthesis", "analog layout", "layout automation", "design automation", "EDA"],
@@ -154,40 +174,53 @@ MS_BRIDGE = [
      r"\bLiberty (Variation )?Format\b|\bLVF\b|\bnon[ -]Gaussian\b|\bSPICE[ -](accurate|level|in[ -]the[ -]loop)"),
 ]
 _MSRX = [(lab, re.compile(rx, re.I)) for lab, rx in MS_BRIDGE]
-# v3.6.0 Engineering Focus Tracks: key → (icon, label, default weight, keywords); config.json ai4ic.tracks overrides
-# a track's weight and / or its whole keyword list
+# v3.6.0 Engineering Focus Tracks; v3.8.1: key → (icon, label, {keyword: weight 1…5}), recalibrated per keyword like
+# the Weekly Report pillars: +5 core bullseye, +4 specific method / target, +3 mechanism / constraint, +2 supporting
+# term, +1 broad context (never reaches min_track_score alone). config.json ai4ic.tracks overrides a whole track.
 TRACKS = {
-    "sizing": ("🎛️", "Sizing & Optimization", 5,
-               ["transistor sizing", "circuit sizing", "analog sizing", "device sizing", "sizing optimizer",
-                "parameter optimization", "operating point", "gm/Id", "PVT", "Bayesian optimization", "surrogate model",
-                "active learning", "iterating on circuits", "closed-loop sizing"]),
-    "schematic": ("📐", "Schematic & Netlist", 5,
-                  ["schematic generation", "schematic drawing", "netlist-to-schematic", "circuit schematic", "subcircuit",
-                   "subgraph isomorphism", "graph isomorphism", "motif", "topology synthesis", "topology generation",
-                   "topology understanding", "circuit topology"]),
-    "migration": ("🔄", "Process Migration", 5,
-                  ["process migration", "technology migration", "design migration", "layout migration", "circuit porting",
-                   "retargeting", "cross-PDK", "cross-technology", "technology scaling", "node scaling",
-                   "zero-shot transfer", "transfer learning"]),
-    "layout": ("🧱", "Layout & PEX", 4,
-               ["analog layout", "custom layout", "layout generation", "layout automation", "PCell", "SKILL", "Layout XL",
-                "common-centroid", "symmetry constraint", "placement and routing", "floorplanning",
-                "parasitic extraction", "PEX", "post-layout", "DRC", "LVS"]),
+    "sizing": ("🎛️", "Sizing & Optimization", {
+        "sizing optimization": 5, "transistor sizing": 5, "circuit sizing": 5, "analog sizing": 5, "closed-loop sizing": 5,
+        "device sizing": 4, "sizing optimizer": 4, "Bayesian optimization": 4, "gm/Id": 4, "PVT": 4,
+        "operating point": 3, "surrogate model": 3, "parameter optimization": 3, "iterating on circuits": 3,
+        "active learning": 2, "design space exploration": 2,
+        "circuit optimization": 1}),
+    "schematic": ("📐", "Schematic & Netlist", {
+        "schematic generation": 5, "topology generation": 5, "circuit synthesis": 5, "topology synthesis": 5,
+        "netlist-to-schematic": 5,
+        "netlist generation": 4, "schematic drawing": 4, "subgraph isomorphism": 4,
+        "circuit topology": 3, "topology understanding": 3, "graph isomorphism": 3, "subcircuit": 3,
+        "circuit schematic": 2, "motif": 2}),
+    "migration": ("🔄", "Process Migration", {
+        "process migration": 5, "technology migration": 5, "design migration": 5, "layout migration": 5,
+        "cross-technology": 4, "node migration": 4, "cross-PDK": 4, "circuit porting": 4,
+        "retargeting": 3, "technology scaling": 3, "node scaling": 3, "zero-shot transfer": 3,
+        "transfer learning": 2}),
+    "layout": ("🧱", "Layout & PEX", {
+        "analog placement": 5, "analog routing": 5, "layout generation": 5, "layout automation": 5,
+        "common-centroid": 4, "PCell": 4, "placement and routing": 4, "custom layout": 4,
+        "symmetry constraint": 3, "DRC-clean": 3, "layout parasitic": 3, "post-layout": 3, "parasitic extraction": 3,
+        "floorplanning": 3, "Layout XL": 3,
+        "PEX": 2, "SKILL": 2, "LVS": 2, "DRC": 2,
+        "analog layout": 1}),
     # v3.8.0 Track 5: mixed-signal / synthesizable AMS, transistor-level & custom-cell synthesis, ULV characterization
-    "mixed_signal": ("⚡", "Mixed-Signal, Custom-Cell & ULV Synthesis", 5,
-                     ["mixed-signal", "analog-mixed-signal", "synthesizable analog", "synthesizable SAR", "OpenFASoC", "digital LDO",
-                      "transistor-level synthesis", "custom cell", "standard-cell layout",
-                      "cell library characterization", "library characterization", "Liberty Variation Format", "LVF",
-                      "near-threshold", "subthreshold logic", "ultra-low-voltage", "wide-voltage", "non-Gaussian",
-                      "hold-time", "SPICE-accurate timing"]),
+    "mixed_signal": ("⚡", "Mixed-Signal, Custom-Cell & ULV Synthesis", {
+        "transistor-level synthesis": 5, "Liberty Variation Format": 5, "OpenFASoC": 5,
+        "custom cell": 4, "standard-cell layout": 4, "synthesizable analog": 4, "synthesizable SAR": 4, "LVF": 4,
+        "cell library characterization": 4,
+        "near-threshold": 3, "subthreshold logic": 3, "ultra-low-voltage": 3, "non-Gaussian": 3,
+        "SPICE-accurate timing": 3, "digital LDO": 3,
+        "library characterization": 2, "wide-voltage": 2, "hold-time": 2,
+        "mixed-signal": 1, "analog-mixed-signal": 1}),
 }
 TRACK_SHORT = {"sizing": "Sizing", "schematic": "Schematic", "migration": "Migration", "layout": "Layout",
                "mixed_signal": "Mixed-Signal"}
 # v3.8.0: the board report's per-track headings (AI4IC_BOARD.md / .html)
 TRACK_HEADING = {"sizing": "Sizing", "schematic": "Schematic", "migration": "Migration", "layout": "Layout",
                  "mixed_signal": "Mixed-Signal, Custom-Cell & ULV Synthesis"}
-PER_TRACK_SIZE = 5  # v3.8.0 default ai4ic.per_track_size
-TITLE_TRACK_BONUS = 2
+MAX_PER_TRACK = 5  # v3.8.1 default ai4ic.max_per_track (a ceiling, never a forced quota)
+MIN_SCORE = 10  # v3.8.1 default ai4ic.min_score
+MIN_TRACK_SCORE = 4  # v3.8.1 default ai4ic.min_track_score: raw track + custom keyword points (no rigour, no title boost)
+LEGACY_KW_WEIGHT = 3  # v3.8.1: a keyword of a legacy list track that is not a TRACKS seed
 CITES_CORE_PTS = 4  # v3.7.0 citation trail: a paper whose references cite a core AI4IC paper (anchor / ✅ / ⭐)
 # v3.7.0: ref keys (doi:… / oa:W…) of the core AI4IC papers → their short titles, loaded by core_refs()
 CORE = {"keys": {}, "loaded": False}
@@ -210,15 +243,41 @@ def cfg_of(cfg):
     return {**DEFAULTS, **(cfg.get("ai4ic") or {})}
 
 
+def _seed_w():
+    """v3.8.1: {folded keyword: seed weight} over every track (a legacy list keyword keeps its seed weight)."""
+    return {_fold(k): w for _, _, kws in TRACKS.values() for k, w in kws.items()}
+
+
+def _kw_pairs(v, seeds=None):
+    """v3.8.1: a track's keywords → [[keyword, weight 1…5], …] in order: {kw: w}, [[kw, w], …] or a legacy [kw, …]."""
+    seeds = _seed_w() if seeds is None else seeds
+    items = list(v.items()) if isinstance(v, dict) else [
+        tuple(x) if isinstance(x, (list, tuple)) and len(x) == 2 else (x, None) for x in v or []]
+    out, seen = [], set()
+    for k, w in items:
+        if not isinstance(k, str) or not k.strip() or _fold(k) in seen:
+            continue
+        k = k.strip()
+        w = w if isinstance(w, (int, float)) and not isinstance(w, bool) else seeds.get(_fold(k), LEGACY_KW_WEIGHT)
+        seen.add(_fold(k))
+        out.append([k, int(max(1, min(5, round(w))))])
+    return out
+
+
 def tracks_of(cfg):
-    """v3.6.0: [{k, icon, label, weight, keywords}] in TRACKS order, config.json ai4ic.tracks laid over the defaults."""
+    """v3.6.0: [{k, icon, label, short, heading, enabled, keywords: [[kw, w 1…5], …]}] in TRACKS order, config.json
+    ai4ic.tracks laid over the defaults. v3.8.1: weighted keywords and an on / off switch; a legacy
+    {"weight": W, "keywords": [...]} track loads with enabled = W > 0 and each keyword at its seed weight (else 3)."""
     own = (cfg.get("ai4ic") or {}).get("tracks") or {}
+    seeds = _seed_w()
     out = []
-    for k, (icon, label, w, kws) in TRACKS.items():
+    for k, (icon, label, kws) in TRACKS.items():
         o = own.get(k) if isinstance(own.get(k), dict) else {}
+        on = o["enabled"] if isinstance(o.get("enabled"), bool) else (
+            bool(_num(o["weight"], 0, 10, 0)) if "weight" in o else True)
+        kv = o.get("keywords")
         out.append({"k": k, "icon": icon, "label": label, "short": TRACK_SHORT[k], "heading": TRACK_HEADING[k],
-                    "weight": o.get("weight", w),
-                    "keywords": list(o["keywords"]) if isinstance(o.get("keywords"), list) else list(kws)})
+                    "enabled": on, "keywords": _kw_pairs(kv if isinstance(kv, (list, dict)) else kws, seeds)})
     return out
 
 
@@ -379,22 +438,69 @@ def _num(v, lo, hi, default):
     return max(lo, min(hi, v)) if isinstance(v, (int, float)) and not isinstance(v, bool) else default
 
 
-def _focus(p, cfg, t, txt, s, h):
-    """v3.6.0: tracks (weight once + title bonus), custom keywords, VIP authors, the AI4IC taste model."""
-    a = cfg.get("ai4ic") or {}
-    tracks = []
+def _title_mult(cfg):
+    try:
+        import scorer
+        return float(scorer.settings(cfg)["title_multiplier"])
+    except Exception:
+        return 1.5
+
+
+def track_scores(p, cfg, include_off=False):
+    """v3.8.1 → {track: {"pts": Σ keyword weights, "tw": Σ title weights, "nt": #title hits, "kws": [(kw, w, in_title)]}}
+    over the enabled tracks that matched (include_off: the switched-off ones too). Longest keyword first, and its
+    matches are masked: a phrase inside a longer matched one ('library characterization' in 'cell library
+    characterization') counts only where it stands alone; hyphen / space / plural variants count once."""
+    t = p.get("title") or ""
+    txt = f"{t} {p.get('abstract') or ''}"
+    out = {}
     for tr in tracks_of(cfg):
-        w = _num(tr["weight"], 0, 10, 0)
-        if not w or not thits(tr["keywords"], txt):
+        if not tr["enabled"] and not include_off:
             continue
-        s, tracks = s + w, tracks + [f"track:{tr['k']}"]
-        if thits(tr["keywords"], t):
-            s, h = s + TITLE_TRACK_BONUS, h + [f"title:{tr['k']}+{TITLE_TRACK_BONUS}"]
+        body, title, seen, kws = txt, t, set(), []
+        for kw, w in sorted(tr["keywords"], key=lambda x: -len(x[0])):
+            f, rx = _fold(kw), _trx(kw)
+            if f in seen or not rx.search(body):
+                continue
+            seen.add(f)
+            kws.append((kw, w, bool(rx.search(title))))
+            body, title = rx.sub(" ", body), rx.sub(" ", title)
+        if kws:
+            kws.sort(key=lambda x: (-x[1], -x[2]))
+            out[tr["k"]] = {"pts": sum(w for _, w, _ in kws), "tw": sum(w for _, w, i in kws if i),
+                            "nt": sum(1 for *_, i in kws if i), "kws": kws}
+    return out
+
+
+def _tbonus(mult, tw):
+    """v3.8.1: the title boost, half rounded up (the same as STARTUP.html's live preview)."""
+    return int((mult - 1) * tw + 0.5)
+
+
+def _primary(ts):
+    order = list(TRACKS)
+    return max(ts, key=lambda k: (ts[k]["pts"], ts[k]["nt"], -order.index(k) if k in order else -99)) if ts else None
+
+
+def _focus(p, cfg, t, txt, s, h):
+    """v3.6.0: tracks, custom keywords, VIP authors, the AI4IC taste model. v3.8.1: each enabled track adds the sum of
+    its matched keyword weights (× title_multiplier in the title); the primary track's tag comes first."""
+    a = cfg.get("ai4ic") or {}
+    ts = track_scores(p, cfg)
+    prim, mult = _primary(ts), _title_mult(cfg)
+    tracks, kwh = [], []
+    for k in sorted(ts, key=lambda k: (k != prim, -ts[k]["pts"])):
+        d = ts[k]
+        bonus = _tbonus(mult, d["tw"])
+        s, tracks = s + d["pts"] + bonus, tracks + [f"track:{k}"]
+        kwh += [f"tkw:{kw}+{w}" + ("·title" if it else "") for kw, w, it in d["kws"]]
+        if bonus:
+            kwh.append(f"title:{k}+{bonus}")
     core = {k: v for k, v in CORE["keys"].items() if k not in _own_keys(p)}  # v3.7.0 citation trail
     cited_core = sorted({core[r] for r in p.get("refs") or [] if r in core})
     if cited_core:
         s, tracks = s + CITES_CORE_PTS, tracks + [f"cites_ai4ic_anchor+{CITES_CORE_PTS}"]
-    h = tracks + h  # the track tags first: _record keeps only the first 10 hits
+    h = tracks + kwh + h  # the track tags first (v3.8.1: the primary one first), then the matched track keywords
     for it in a.get("custom_keywords") or []:
         if isinstance(it, (list, tuple)) and len(it) == 2 and isinstance(it[0], str) and it[0].strip():
             w = _num(it[1], -20, 20, 0)
@@ -650,63 +756,119 @@ def rescore(cfg, store, log=print):
     return n
 
 
+def _pos_int(v):
+    return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else None
+
+
 def quota(cfg):
-    """v3.8.0 → (per_track, active track keys, total). per_track_size (default 5) per active track (weight > 0);
-    a config with only board_size keeps its total, split evenly; board_size above per × active adds flex slots."""
+    """v3.8.1 → (max_per_track, enabled track keys, ceiling). max_per_track (default 5) is a ceiling per enabled
+    track, never a forced quota; a legacy per_track_size is read the same way, and a board_size-only config keeps its
+    total, split per track (ceil(board_size / enabled tracks))."""
     a = cfg.get("ai4ic") or {}
-    act = [t["k"] for t in tracks_of(cfg) if _num(t["weight"], 0, 10, 0)]
+    act = [t["k"] for t in tracks_of(cfg) if t["enabled"]]
     n = max(1, len(act))
-    bs = a.get("board_size")
-    bs = int(bs) if isinstance(bs, (int, float)) and not isinstance(bs, bool) and bs > 0 else None
-    if isinstance(a.get("per_track_size"), (int, float)) and not isinstance(a.get("per_track_size"), bool):
-        per = int(_num(a["per_track_size"], 1, 10, PER_TRACK_SIZE))
-    elif bs:
-        per = max(1, -(-bs // n))  # a legacy board_size-only config: the same total, split per track
-    else:
-        per = PER_TRACK_SIZE
-    total = per * len(act)
-    if bs and "per_track_size" in a and bs > total:
-        total = bs
-    return per, act, total
+    per = _pos_int(a.get("max_per_track")) or _pos_int(a.get("per_track_size"))
+    if not per and _pos_int(a.get("board_size")):
+        per = -(-_pos_int(a["board_size"]) // n)
+    per = int(max(1, min(10, per or MAX_PER_TRACK)))
+    return per, act, per * len(act)
 
 
-def track_points(p, cfg):
-    """v3.8.0: {track: weight + title bonus} for the tracks p matched (from its hits)."""
-    hs = p.get("hits") or []
-    w = {t["k"]: _num(t["weight"], 0, 10, 0) for t in tracks_of(cfg)}
-    return {k: w.get(k, 0) + (TITLE_TRACK_BONUS if f"title:{k}+{TITLE_TRACK_BONUS}" in hs else 0)
-            for k in track_tags(hs) if w.get(k)}
+def floors(cfg):
+    """v3.8.1 → (min_score, min_track_score)."""
+    a = cfg.get("ai4ic") or {}
+    return _num(a.get("min_score"), 0, 1000, MIN_SCORE), _num(a.get("min_track_score"), 0, 100, MIN_TRACK_SCORE)
+
+
+def topical(p, cfg, ts=None):
+    """v3.8.1: raw keyword points (enabled track keywords + positive custom keywords; no title boost, no rigour)."""
+    ts = track_scores(p, cfg) if ts is None else ts
+    n = sum(d["pts"] for d in ts.values())
+    txt = f"{p.get('title') or ''} {p.get('abstract') or ''}"
+    for it in (cfg.get("ai4ic") or {}).get("custom_keywords") or []:
+        if isinstance(it, (list, tuple)) and len(it) == 2 and isinstance(it[0], str) and it[0].strip():
+            w = _num(it[1], -20, 20, 0)
+            if w > 0 and _trx(it[0].strip()).search(txt):
+                n += w
+    return n
+
+
+def track_of(p, cfg):
+    """v3.8.1: the paper's one primary track (enabled tracks only): most keyword points, then more title hits, then
+    TRACKS order; None when no enabled track matched. A row without its text falls back to its first track tag."""
+    if p.get("title") is None and p.get("abstract") is None:
+        on = {t["k"] for t in tracks_of(cfg) if t["enabled"]}
+        return next((k for k in track_tags(p.get("hits")) if k in on), None)
+    return _primary(track_scores(p, cfg))
 
 
 def primary_track(p, cfg, free=None):
-    """v3.8.0: the matched track with the most points; ties → the one with more free slots (free: {track: n}),
-    then TRACKS order. None for a paper that matched no active track."""
-    pts = track_points(p, cfg)
-    if not pts:
-        return None
-    order = list(TRACKS)
-    return max(pts, key=lambda k: (pts[k], (free or {}).get(k, 0), -order.index(k) if k in order else -99))
-
-
-def slots(store):
-    """v3.8.0 meta 'ai4ic_slots': {doi: track} = the track whose quota slot a board paper fills."""
-    return dict(store.meta("ai4ic_slots") or {})
+    """v3.8.0 name, kept for callers: = track_of (v3.8.1: free slots no longer break ties)."""
+    return track_of(p, cfg)
 
 
 def slot_of(p, cfg, sl=None):
-    sl = sl if sl is not None else {}
-    k = sl.get(p["doi"])
-    return k if k in TRACKS else primary_track(p, cfg)
+    """v3.8.0 name, kept for callers: the track a board paper is filed under = its primary track."""
+    return track_of(p, cfg)
+
+
+def eligible(p, cfg, fl=None):
+    """v3.8.1 → (ok, track, why): the board takes a paper only with score ≥ min_score, ≥ min_track_score raw keyword
+    points and a primary track."""
+    ms, mts = fl or floors(cfg)
+    ts = track_scores(p, cfg)
+    k, top, sc = _primary(ts), topical(p, cfg, ts), p.get("score") or 0
+    if not k:
+        return False, None, "no enabled track"
+    if sc < ms:
+        return False, k, f"score {sc} < min_score {ms:g}"
+    if top < mts:
+        return False, k, f"keyword points {top:g} < min_track_score {mts:g}"
+    return True, k, ""
+
+
+OPEN_SQL = ("grp='ai4ic' AND status IN ('candidate','reported') AND pin IS NULL "
+            "AND COALESCE(user_mark,'normal')='normal' AND COALESCE(cited,0)=0")
+
+
+def _demote(cfg, store, per, act, fl, log, keep=()):
+    """v3.8.1: over-cap and below-floor unreviewed board papers → the pool (a 🏷️ note keeps one). → {track: n left}."""
+    rows = []
+    for p in store.where(OPEN_SQL):
+        ok, k, why = eligible(p, cfg, fl)
+        rows.append((p, ok and k in act, k, why or (f"track {k} is off" if k not in act else "")))
+    rows.sort(key=lambda r: str(r[0].get("published") or ""), reverse=True)
+    rows.sort(key=lambda r: -(r[0].get("score") or 0))  # best first, then newest
+    cnt, out = {k: 0 for k in act}, 0
+    for p, ok, k, why in rows:
+        noted = bool(str(p.get("user_note") or "").strip())
+        if ok and cnt[k] < per:
+            cnt[k] += 1
+            continue
+        if noted:
+            if k in cnt:
+                cnt[k] += 1
+            continue
+        store.update(p["doi"], {"status": "pool"}, commit=False)
+        out += 1
+        if p["doi"] not in keep:
+            log(f"  AI4IC board −1 [{TRACK_SHORT.get(k, k or '-')}]: {why or f'over the cap of {per}'} · {p['title'][:60]}")
+    store.db.commit()
+    if out:
+        log(f"  AI4IC: {out} unreviewed candidate(s) back to the pool (cap {per} per track, floors {fl[0]:g} / {fl[1]:g})")
+    return cnt
 
 
 def replenish(cfg, store, week, log=print, rerank=False):
-    """Keep the board full: v3.8.0 per_track_size undocumented papers per active track (5 × 5 = 25 by default).
-    The best 'pool' papers (score, then newest) become this week's candidates in the slot of their primary track;
-    a track whose pool has run dry borrows papers carrying its badge as a secondary track. Returns how many were
-    promoted. v3.6.0 rerank=True (🔄 Save & Refresh AI4IC Board): this week's untouched candidates (no mark, ⭐,
-    note) go back to the pool first; reported papers of finalized weeks stay."""
+    """v3.8.1 rolling board (like 🌍 Beyond IEEE): at most max_per_track unreviewed papers per enabled track, each
+    under its one primary track, and only papers with score ≥ min_score and ≥ min_track_score keyword points.
+    Over-cap / below-floor unreviewed candidates go back to the pool first; then each track below its cap takes the
+    best eligible pool papers of its own (score, then newest). Never borrows, never pads: a scarce track stays at
+    2 / max 5. Returns how many were promoted. v3.6.0 rerank=True (🔄 Save & Refresh AI4IC Board): this week's
+    untouched candidates (no mark, ⭐, note) go back to the pool first and compete again."""
     if not enabled(cfg):
         return 0
+    before = set()
     if rerank:
         back = store.where("grp='ai4ic' AND status='candidate' AND pin IS NULL AND COALESCE(user_mark,'normal')='normal' "
                            "AND COALESCE(cited,0)=0 AND COALESCE(user_note,'')=''")
@@ -714,79 +876,79 @@ def replenish(cfg, store, week, log=print, rerank=False):
             store.update(p["doi"], {"status": "pool"}, commit=False)
         store.db.commit()
         before = {p["doi"] for p in back}
-    per, act, total = quota(cfg)
-    sl = slots(store)
-    open_ = store.where("grp='ai4ic' AND status IN ('candidate','reported') AND pin IS NULL "
-                        "AND COALESCE(user_mark,'normal')='normal' AND COALESCE(cited,0)=0")
-    live = {p["doi"] for p in open_}
-    sl = {d: k for d, k in sl.items() if d in live}  # documented / gone papers free their slot
-    cnt = {k: 0 for k in act}
-    flex_used = 0
-    for p in open_:
-        k = sl.get(p["doi"]) if sl.get(p["doi"]) in cnt else primary_track(p, cfg, {k: per - v for k, v in cnt.items()})
-        if k in cnt and cnt[k] < per:
+    per, act, _ = quota(cfg)
+    fl = floors(cfg)
+    cnt = _demote(cfg, store, per, act, fl, log, keep=before)
+    picked = []
+    if any(cnt[k] < per for k in act):
+        pool = [p for p in store.where("grp='ai4ic' AND status='pool' AND pin IS NULL AND COALESCE(user_mark,'normal')='normal' "
+                                       "AND COALESCE(cited,0)=0") if (p.get("score") or 0) > 0]
+        pool.sort(key=lambda p: str(p.get("published") or ""), reverse=True)
+        pool.sort(key=lambda p: -(p["score"] or 0))
+        # one card per work: a title already shown (any mark) is skipped, a venue version beats its arXiv preprint,
+        # and the venue version of a shown preprint (v3.7.0 lineage) may join next to it
+        shown = {_title_key(p["title"]) for p in board(store) + pinned(store)}
+        venue_titles = {_title_key(p["title"]) for p in pool if not p["doi"].startswith("10.48550/")}
+        for p in pool:
+            tk = _title_key(p["title"])
+            ver = any(l.get("type") == "published_version_of" for l in p.get("lineage") or [])
+            if (tk in shown and not ver) or (p["doi"].startswith("10.48550/") and tk in venue_titles):
+                continue
+            ok, k, _ = eligible(p, cfg, fl)
+            if not ok or k not in act or cnt[k] >= per:
+                continue
+            shown.add(tk)
             cnt[k] += 1
-            sl[p["doi"]] = k
-        else:
-            flex_used += 1
-            sl[p["doi"]] = k if k in TRACKS else "other"
-    flex = max(0, total - per * len(act) - flex_used)
-    if all(cnt[k] >= per for k in act) and not flex:
-        store.meta("ai4ic_slots", sl)
-        return 0
-    pool = [p for p in store.where("grp='ai4ic' AND status='pool' AND COALESCE(user_mark,'normal')='normal' "
-                                   "AND COALESCE(cited,0)=0") if (p.get("score") or 0) > 0]
-    pool.sort(key=lambda p: str(p.get("published") or ""), reverse=True)
-    pool.sort(key=lambda p: -(p["score"] or 0))
-    # one card per work: a title already shown (any mark) is skipped, and a venue version beats its arXiv preprint
-    shown = {_title_key(p["title"]) for p in board(store) + pinned(store)}
-    venue_titles = {_title_key(p["title"]) for p in pool if not p["doi"].startswith("10.48550/")}
-    ok = []
-    for p in pool:
-        k = _title_key(p["title"])
-        if k in shown or (p["doi"].startswith("10.48550/") and k in venue_titles):
-            continue
-        shown.add(k)
-        ok.append(p)
-    picked, taken = [], set()
-
-    def take(p, k):
-        picked.append(p)
-        taken.add(p["doi"])
-        sl[p["doi"]] = k
-        store.update(p["doi"], {"status": "candidate", "week": week if not rerank or p["doi"] not in before else p.get("week") or week})
-        log(f"  AI4IC board +1 [{TRACK_SHORT.get(k, k)}]: {p['venue']} {p['published']} ({p['score']}) {p['title'][:64]}")
-
-    # 1. every paper fills its primary track's slot, best first
-    for p in ok:
-        k = primary_track(p, cfg, {t: per - v for t, v in cnt.items()})
-        if k in cnt and cnt[k] < per:
-            cnt[k] += 1
-            take(p, k)
-    # 2. a track still short borrows papers that carry its badge as a secondary track (never another's slot)
-    for t in act:
-        for p in ok:
-            if cnt[t] >= per:
+            picked.append(p)
+            store.update(p["doi"], {"status": "candidate",
+                                    "week": week if p["doi"] not in before else p.get("week") or week})
+            if p["doi"] not in before:
+                log(f"  AI4IC board +1 [{TRACK_SHORT.get(k, k)}]: {p['venue']} {p['published']} ({p['score']}) {p['title'][:64]}")
+            if all(cnt[t] >= per for t in act):
                 break
-            if p["doi"] not in taken and t in track_points(p, cfg):
-                cnt[t] += 1
-                take(p, t)
-    # 3. board_size above per × active: flexible slots, the best remaining papers
-    for p in ok:
-        if flex <= 0:
-            break
-        if p["doi"] not in taken:
-            flex -= 1
-            take(p, primary_track(p, cfg) or "other")
     short = [f"{TRACK_SHORT[t]} {cnt[t]}/{per}" for t in act if cnt[t] < per]
     if short:
-        log(f"  AI4IC: pool too small for {', '.join(short)}")
-    store.meta("ai4ic_slots", sl)
+        log(f"  AI4IC: below the cap (nothing else passes min_score {fl[0]:g} / min_track_score {fl[1]:g}): {', '.join(short)}")
     if rerank:
         new = [p for p in picked if p["doi"] not in before]
         log(f"  AI4IC re-rank: {len(picked) - len(new)} kept, {len(new)} new, {len(before) - (len(picked) - len(new))} back to the pool")
         return len(new)
     return len(picked)
+
+
+def admit(p, cfg, store, week):
+    """v3.8.1: the v3.7.0 venue-version promotion under the board's own rule: a pool paper joins the board only when
+    it passes the floors and its primary track is below max_per_track. → True when promoted."""
+    if not enabled(cfg) or p.get("status") != "pool" or (p.get("user_mark") or "normal") != "normal" or p.get("pin"):
+        return False
+    per, act, _ = quota(cfg)
+    ok, k, _ = eligible(p, cfg)
+    if not ok or k not in act:
+        return False
+    n = sum(1 for q in store.where(OPEN_SQL) if track_of(q, cfg) == k)
+    if n >= per:
+        return False
+    store.update(p["doi"], {"status": "candidate", "week": week})
+    return True
+
+
+PREVIEW_SQL = ("SELECT title, abstract, score FROM papers WHERE grp='ai4ic' AND pin IS NULL AND COALESCE(user_mark,'normal')='normal' "
+               "AND COALESCE(cited,0)=0 AND status IN ('pool','candidate','reported') AND score>0")
+
+
+def preview(cfg, papers):
+    """v3.8.1 STARTUP.html Step 6 live count: per pool / unreviewed board paper (PREVIEW_SQL rows) its score without
+    the track points ('b'), its positive custom keyword points ('c'), and every track keyword it matches, switched-off
+    tracks included ('m': [[keyword, in_title], …]); the page re-adds the weights you are editing."""
+    mult = _title_mult(cfg)
+    out = []
+    for p in papers:
+        ts = track_scores(p, cfg)
+        own = sum(d["pts"] + _tbonus(mult, d["tw"]) for d in ts.values())
+        allm = track_scores(p, cfg, include_off=True)
+        out.append({"b": (p.get("score") or 0) - own, "c": topical(p, cfg, {}),
+                    "m": [[kw, int(it)] for d in allm.values() for kw, _, it in d["kws"]]})
+    return {"papers": out, "title_multiplier": mult}
 
 
 def board(store, cfg=None):

@@ -100,7 +100,8 @@ GIT_TIMEOUT = 4        # s: one git ls-remote; a slow or offline network never h
 DEPLOYMENTS = ("local", "mesh_lan")  # 🏢 enterprise is only an easter egg in STARTUP.html
 HOST_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,99}$")
 ARXIV_KEYS = ("enabled", "share", "queries", "categories", "must_all", "exclude_any")
-AI4IC_INTS = {"board_size": (1, 60), "per_track_size": (1, 10), "pool_days": (30, 1095), "vip_boost": (0, 10)}  # v3.5.0 (v3.6.0: vip_boost; v3.8.0: per_track_size, board_size an optional ceiling)
+AI4IC_INTS = {"board_size": (1, 60), "per_track_size": (1, 10), "max_per_track": (1, 10), "min_score": (1, 40),
+              "min_track_score": (0, 20), "pool_days": (30, 1095), "vip_boost": (0, 10)}  # v3.5.0 (v3.6.0: vip_boost; v3.8.0: per_track_size; v3.8.1: max_per_track, min_score, min_track_score)
 STARTER_ONLY = {"arxiv"}  # the Minisforum radar edits pillars too (v3.3.1: all of them, P1–P4 included)
 
 
@@ -259,7 +260,9 @@ def ai4ic_cfg(cfg):
     import ai4ic
     a = cfg.get("ai4ic") or {}
     return {"enabled": bool(a.get("enabled")), "exclude_digital": a.get("exclude_digital", True) is not False,
-            "per_track_size": ai4ic.quota(cfg)[0], "pool_days": int(a.get("pool_days", 365)),  # v3.8.0
+            # v3.8.1: a ceiling per track (legacy per_track_size / board_size read by ai4ic.quota) + the two floors
+            "max_per_track": ai4ic.quota(cfg)[0], "min_score": ai4ic.floors(cfg)[0], "min_track_score": ai4ic.floors(cfg)[1],
+            "pool_days": int(a.get("pool_days", 365)),
             "takeaway_target": str(a.get("takeaway_target") or ""),
             "categories": list((a.get("arxiv") or {}).get("categories") or []),
             # v3.6.0: the Engineering Focus Tracks, custom keywords, VIP authors and anchors
@@ -271,21 +274,50 @@ def ai4ic_cfg(cfg):
 
 
 def _ai4ic_tracks(v):
-    """v3.6.0: ai4ic.tracks from the page: {key: {weight 0–10, keywords}} (or a list of {k, weight, keywords})."""
+    """v3.6.0: ai4ic.tracks from the page. v3.8.1: {key: {enabled, keywords: {keyword: 1…5}}} (keywords may also come as
+    [[keyword, weight], …]; a legacy {weight 0–10, keywords: [...]} track is converted: weight 0 = off, each keyword
+    at its seed weight, else 3). A keyword belongs to one track."""
     import ai4ic
     items = [(x.get("k"), x) for x in v if isinstance(x, dict)] if isinstance(v, list) else \
         list(v.items()) if isinstance(v, dict) else None
     if items is None:
         raise ValueError("ai4ic.tracks: expected an object")
-    out = {}
+    out, owner = {}, {}
     for k, t in items:
         if k not in ai4ic.TRACKS or not isinstance(t, dict):
             raise ValueError(f"ai4ic.tracks: unknown track {str(k)[:20]!r} (one of {', '.join(ai4ic.TRACKS)})")
-        w = t.get("weight", ai4ic.TRACKS[k][2])
-        if isinstance(w, bool) or not isinstance(w, (int, float)) or not 0 <= w <= 10 or int(w) != w:
-            raise ValueError(f"ai4ic.tracks.{k}.weight: a whole number from 0 (off) to 10")
-        out[k] = {"weight": int(w), "keywords": _texts(t.get("keywords", list(ai4ic.TRACKS[k][3])),
-                                                         f"ai4ic.tracks.{k}.keywords", maxn=60, maxlen=80)}
+        on = t.get("enabled")
+        if on is None and "weight" in t:  # a legacy track
+            w = t["weight"]
+            if isinstance(w, bool) or not isinstance(w, (int, float)) or not 0 <= w <= 10:
+                raise ValueError(f"ai4ic.tracks.{k}.weight: a number from 0 (off) to 10")
+            on = w > 0
+        if on is None:
+            on = True
+        if not isinstance(on, bool):
+            raise ValueError(f"ai4ic.tracks.{k}.enabled: true or false")
+        kv = t.get("keywords", ai4ic.TRACKS[k][2])
+        pairs = list(kv.items()) if isinstance(kv, dict) else [tuple(x) if isinstance(x, (list, tuple)) else (x, None)
+                                                              for x in kv] if isinstance(kv, list) else None
+        if pairs is None or len(pairs) > 60:
+            raise ValueError(f"ai4ic.tracks.{k}.keywords: at most 60 keywords with weights 1 to 5")
+        for x in pairs:
+            if len(x) != 2:
+                raise ValueError(f"ai4ic.tracks.{k}.keywords: each entry is [keyword, weight]")
+            name, w = x
+            if w is not None and (isinstance(w, bool) or not isinstance(w, (int, float)) or int(w) != w or not 1 <= w <= 5):
+                raise ValueError(f"ai4ic.tracks.{k}.keywords: the weight of {str(name)[:40]!r} is a whole number from 1 to 5")
+        names = _texts([x[0] for x in pairs], f"ai4ic.tracks.{k}.keywords", maxn=60, maxlen=80)
+        if len(names) != len(pairs):
+            raise ValueError(f"ai4ic.tracks.{k}.keywords: an empty keyword")
+        kws = {}
+        for kw, w in ai4ic._kw_pairs([[n, w] for n, (_, w) in zip(names, pairs)]):
+            f = ai4ic._fold(kw)
+            if f in owner:
+                raise ValueError(f"ai4ic.tracks: {kw!r} is in {owner[f]} and {k}: a keyword belongs to one track")
+            owner[f] = k
+            kws[kw] = w
+        out[k] = {"enabled": on, "keywords": kws}
     return out
 
 
@@ -945,6 +977,11 @@ def store_status(cfg):
                                 "taste_implicit": one(f"SELECT COUNT(*) FROM papers WHERE ({scorer.IMPLICIT_SQL}) AND {ai}"),
                                 "anchors": {}}
                 import ai4ic
+                try:  # v3.8.1: Step 6's live board preview (each paper's keyword matches; the page adds the weights)
+                    out["ai4ic"]["preview"] = ai4ic.preview(cfg, [dict(zip(("title", "abstract", "score"), r))
+                                                                  for r in c.execute(ai4ic.PREVIEW_SQL)])
+                except Exception:
+                    out["ai4ic"]["preview"] = {}
                 ads = ai4ic.anchors_of(cfg)
                 if ads:
                     q = f"SELECT doi, title, venue, published, pin FROM papers WHERE lower(doi) IN ({','.join('?' * len(ads))})"
@@ -2249,7 +2286,7 @@ def render(data):
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=5">
 <title>{NAME} — Setup &amp; Control Center</title><style>{html_renderer.CSS}{CSS}</style></head>
-<body class="ccp"><header class="bar"><h1>⚙️ Setup &amp; Control Center <span class="muted small">v3.8.0</span></h1>
+<body class="ccp"><header class="bar"><h1>⚙️ Setup &amp; Control Center <span class="muted small">v3.8.1</span></h1>
 <span id="mode" class="btn pill" title="">⏳ Connecting…</span>
 <span id="dirty" class="dirty" hidden>● unsaved changes</span>
 <button class="btn sec" onclick="theme()" title="light/dark">◐</button></header>
@@ -2340,7 +2377,9 @@ font:12.5px/1.45 ui-monospace,SFMono-Regular,Consolas,Menlo,monospace;white-spac
 .chip .t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.chip.rx .t{font-style:italic}
 .chip button{border:0;background:none;color:var(--muted);cursor:pointer;padding:0 4px;font:inherit;font-size:12px;border-radius:99px}
 .chip button:hover{color:var(--fg)}.chip button.w{background:var(--card);border:1px solid var(--line);min-width:24px;color:var(--fg);font-weight:600;margin-left:4px}
-.chip button.w.neg{color:var(--warn)}.adder{display:inline-flex;gap:4px;align-items:center;flex-wrap:wrap}
+.chip button.w.neg{color:var(--warn)}.chip button.w.wc{color:#fff;border-color:transparent}.chip button.wc.w5{background:#c0392b}
+.chip button.wc.w4{background:#d35400}.chip button.wc.w3{background:#a67c00}.chip button.wc.w2{background:#2e86c1}.chip button.wc.w1{background:#7f8c8d}
+select.in.wsel2{width:auto;padding:2px 4px}.adder{display:inline-flex;gap:4px;align-items:center;flex-wrap:wrap}
 .in{padding:4px 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);font:inherit;font-size:13px;min-width:0}
 .in.w{width:62px}.in.wide{width:100%}.in.mono,textarea.in{font-family:ui-monospace,SFMono-Regular,Consolas,Menlo,monospace;font-size:12.5px}
 textarea.in{width:100%;min-height:58px;resize:vertical}
@@ -2383,6 +2422,7 @@ body.ccp{font-size:16px;line-height:1.55}.ccp .small,.ccp .foot,.ccp .ccfoot{fon
 .btn.go{background:#1e8e3e;border-color:#1e8e3e;color:#fff;font-weight:700}.btn.go:hover{filter:brightness(1.08)}
 .cc .aitracks{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:10px;margin:6px 0 10px}
 .cc .aitrack{border:1px solid var(--line);border-radius:10px;padding:8px 10px}.cc .aitrack.off{opacity:.55}
+.cc .aiprev{margin:2px 0 8px;font-size:14px}.cc .ailegend .wpill{font-size:12px;min-width:1.9em}.cc .aicap label{white-space:normal}
 .cc input.in.bad{border-color:var(--warn);outline:1px solid var(--warn)}.cc .aiquota{font-weight:600}
 .cc .cockpit{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(250px,1fr);gap:16px 22px;border-width:2px;padding:16px 18px}
 .pods{display:grid;gap:10px;align-content:start}.pod{border:1px solid var(--line);border-radius:12px;padding:10px 14px;background:var(--bg)}
@@ -2560,12 +2600,15 @@ function chips(list, o) {
       const shown = rx ? k.slice(3).split('::')[0] : (o.label ? o.label(k) : k);
       return h('span', {class: 'chip' + (rx ? ' rx' : ''), title: rx ? 'regex: ' + k.split('::').slice(1).join('::') : (o.tip ? o.tip(k) : k)},
         h('span', {class: 't'}, shown),
-        o.weights ? h('button', {class: 'w' + (it[1] < 0 ? ' neg' : ''), title: 'Weight (click to change)', onclick: () => {
+        o.weights ? h('button', {class: 'w' + (it[1] < 0 ? ' neg' : '') + (o.wrange ? ' wc w' + it[1] : ''),
+          title: o.wrange ? `Weight +${it[1]} (click: +${it[1] > o.wrange[0] ? it[1] - 1 : o.wrange[1]})` : 'Weight (click to change)', onclick: () => {
+          if (o.wrange) {  // v3.8.1: a +1 … +5 weight cycles down on each click (+5 → +4 → … → +1 → +5)
+            it[1] = it[1] > o.wrange[0] ? it[1] - 1 : o.wrange[1]; draw(); changed(); if (o.after) o.after(); return; }
           const v = prompt(`Weight for “${shown}” (−20 … 20; higher = stronger match):`, it[1]);
           if (v === null) return; const n = Number(v);
           if (v.trim() === '' || !isFinite(n) || n < -20 || n > 20) return alert('Please enter a number from −20 to 20.');
-          it[1] = n; draw(); changed(); }}, String(it[1])) : null,
-        o.move ? h('button', {title: 'Move to another pillar', onclick: () => o.move(i)}, '⇄') : null,
+          it[1] = n; draw(); changed(); }}, o.wrange ? '+' + it[1] : String(it[1])) : null,
+        o.move ? h('button', {title: o.moveTitle || 'Move to another pillar', onclick: () => o.move(i)}, '⇄') : null,
         h('button', {title: 'Remove', onclick: () => { list.splice(i, 1); draw(); changed(); if (o.after) o.after(); }}, '✕'));
     }), adder());
     if (focus) { const f = box.querySelector('.adder .in'); if (f) f.focus(); }
@@ -2573,7 +2616,12 @@ function chips(list, o) {
   const adder = () => {
     const inp = o.long ? ta({class: 'in mono', placeholder: o.placeholder || 'add…'}, {single: '', enter: () => go()})
       : h('input', {class: 'in', placeholder: o.placeholder || 'add…', size: o.size || 22});
-    const w = o.weights ? h('input', {class: 'in w', type: 'number', value: o.defw == null ? 3 : o.defw, min: -20, max: 20, step: 1, title: 'weight'}) : null;
+    const [wlo, whi] = o.wrange || [-20, 20];
+    let w = null;
+    if (o.weights && o.wrange) {  // v3.8.1: a +5 … +1 picker
+      w = h('select', {class: 'in wsel2', title: 'weight'}, ...Array.from({length: whi - wlo + 1}, (_, j) => whi - j).map(n => h('option', {value: n}, '+' + n)));
+      w.value = String(o.defw == null ? 3 : o.defw);
+    } else if (o.weights) w = h('input', {class: 'in w', type: 'number', value: o.defw == null ? 3 : o.defw, min: -20, max: 20, step: 1, title: 'weight'});
     const go = () => {
       let v = inp.value.trim(); if (!v) return;
       if (o.clean) v = o.clean(v);
@@ -2582,7 +2630,7 @@ function chips(list, o) {
       if (keys.includes(v.toLowerCase())) { inp.value = ''; return toast('Already in the list'); }
       if (o.weights) {
         const n = Number(w.value);
-        if (w.value === '' || !isFinite(n) || n < -20 || n > 20) return alert('The weight must be a number from −20 to 20.');
+        if (w.value === '' || !isFinite(n) || n < wlo || n > whi) return alert(`The weight must be a number from ${wlo} to ${whi}.`);
         if (o.taken) { const t = o.taken(v); if (t) return alert(t); }
         list.push([v, n]);
       } else list.push(v);
@@ -2786,10 +2834,10 @@ function ai4icStep() {  // v3.7.1 Step 6 · 🤖 AI4IC Engineering Side-Board
   if (!ai4icOn()) return [];
   const a = S.ai4ic, x = (ST.store || {}).ai4ic || {}, on = !!a.enabled;
   const nt = x.taste_pos || 0, nn = (x.taste_neg || 0) + (x.taste_implicit || 0), taste = nt >= 4 && nn >= 4;
-  const tr = (a.tracks || []).filter(t => t.weight > 0).length;
+  const tr = (a.tracks || []).filter(t => t.enabled).length, mx = a.max_per_track || 5;
   return [{id: 's6', req: false, ai: true, done: on,
     pill: on ? `🟢 Active · ${x.board || 0} board / ${x.pool || 0} pool` : '⚪ Optional (Off)',
-    sum: `🎛️ ${tr} track${tr === 1 ? '' : 's'} × ${a.per_track_size || 5} = ${tr * (a.per_track_size || 5)} slots · ${(a.vip_authors || []).length} VIPs · ${(a.anchors || []).length} anchors · 🧠 taste ${taste ? 'on' : `off (${nt}+ / ${nn}−)`}`}];
+    sum: `🎛️ ${tr} track${tr === 1 ? '' : 's'} · ≤ ${mx} each (≤ ${tr * mx}) · min_score ${a.min_score == null ? 10 : a.min_score} · ${(a.vip_authors || []).length} VIPs · ${(a.anchors || []).length} anchors · 🧠 taste ${taste ? 'on' : `off (${nt}+ / ${nn}−)`}`}];
 }
 function renderAi4ic() {  // v3.7.1: the 🤖 AI4IC card lives in Step 6 (was inside Step 3's fine-tune block)
   const st = $('#s6'); if (!st) return;
@@ -2841,7 +2889,7 @@ const RUN_TIPS = {
   topic_recall: '--recall: search the whole local store (archived papers and the corpus included) for this topic. 0 API calls, 0 tokens; writes Topic_Dives/<date>_recall_<topic>.html.',
   topic_dive: '--topic: local store + OpenAlex (+ IEEE reserve / PubMed), 6 classics + 8 recent papers, Claude synthesis (or 0-token tables), lineage map, and the dashboard\'s 🔎 Topic Dives.',
   drop_topic: '--drop-topic: remove a dive from 🔎 Topic Dives.',
-  ai4ic_refresh: 'Saves Step 6, then --ai4ic-refresh: re-scores the 🤖 AI4IC pool with your track weights / keywords, custom keywords, VIPs and taste, pins ai4ic.anchors as 🏛️, re-ranks the board (untouched candidates make room for better ones), writes 🧮 0-token drafts for new arrivals and rebuilds DASHBOARD.html and AI4IC_BOARD.html. v3.7.0: also the citation trail (+4 for citing an anchor / ✅ / ⭐ AI4IC paper) and arXiv → venue links found in the store. 0 tokens, no searches, a few seconds.',
+  ai4ic_refresh: 'Saves Step 6, then --ai4ic-refresh: re-scores the 🤖 AI4IC pool with your weighted track keywords, custom keywords, VIPs and taste, pins ai4ic.anchors as 🏛️, re-ranks the board (untouched candidates make room for better ones; at most max_per_track per track, only papers ≥ min_score and the keyword floor; over-cap / below-floor ones go back to the pool), writes 🧮 0-token drafts for new arrivals and rebuilds DASHBOARD.html and AI4IC_BOARD.html. v3.7.0: also the citation trail (+4 for citing an anchor / ✅ / ⭐ AI4IC paper) and arXiv → venue links found in the store. 0 tokens, no searches, a few seconds.',
   check_claude: '--check-claude: one tiny claude -p call (the audit model) to test the sign-in; if it works, the 🧮 fallback drafts are upgraded to full 🤖 digests now (≤ digests_per_day_max) and the dashboard is rebuilt.'};
 function runBtn(a, extra, primary, label, cls) {
   return h('button', {class: 'btn' + (primary ? ' primary' : '') + (cls ? ' ' + cls : ''), title: RUN_TIPS[a], 'data-run': a,
@@ -3657,7 +3705,7 @@ function renderRepoStats() {
     : 'You share no curation: only the clean corpus (papers, abstracts, digests) goes to the repo.';
 }
 // v3.5.0: 🤖 AI4IC board settings (config.json "ai4ic"; gate lists and venue regexes stay in the file)
-// v3.6.0: + the Engineering Focus Tracks (v3.8.0: five, ⚡ Mixed-Signal added; weight + keyword chips), custom keywords, VIP authors, anchors,
+// v3.6.0: + the Engineering Focus Tracks (v3.8.0: five, ⚡ Mixed-Signal added; v3.8.1: +1 … +5 keyword chips, on / off), custom keywords, VIP authors, anchors,
 // and 🔄 Save & Refresh AI4IC Board (--ai4ic-refresh, 0 tokens)
 function normId(x) {  // = ai4ic.norm_id: an arXiv id in any form → 10.48550/arxiv.<id>; a DOI → lower case; else ''
   x = String(x || '').trim().replace(/^https?:\/\/(dx\.)?doi\.org\//i, '').replace(/[.,;]+$/, '');
@@ -3665,50 +3713,90 @@ function normId(x) {  // = ai4ic.norm_id: an arXiv id in any form → 10.48550/a
   if (m) return '10.48550/arxiv.' + m[1];
   return /^10\.\d{4,9}\/[^\s"<>]+$/.test(x) ? x.toLowerCase() : '';
 }
-function ai4icOut() {  // the page's S.ai4ic → config.json "ai4ic" (tracks as {key: {weight, keywords}})
+function ai4icOut() {  // the page's S.ai4ic → config.json "ai4ic" (v3.8.1 tracks as {key: {enabled, keywords: {kw: 1…5}}})
   const a = Object.assign({}, S.ai4ic);
-  a.tracks = Object.fromEntries((a.tracks || []).map(t => [t.k, {weight: t.weight, keywords: t.keywords}]));
+  a.tracks = Object.fromEntries((a.tracks || []).map(t => [t.k, {enabled: !!t.enabled, keywords: Object.fromEntries(t.keywords)}]));
   return a;
 }
 function ai4icPill() {  // the cockpit's quick jump to Step 6 · 🤖 AI4IC
   if (!S.ai4ic) return null;  // v3.5.3: the Starter Edition has the board too
   const x = (ST.store || {}).ai4ic || {}, on = !!S.ai4ic.enabled;
   return spill('opt' + (on ? ' on' : ''), (on ? '🟢' : '⚪') + ` 🤖 AI4IC` + (on ? ` · ${x.board || 0} on board · 🏛️ ${x.pinned || 0}` : ' · off'),
-    on ? `${x.pool || 0} papers in the pool · tracks: ` + S.ai4ic.tracks.filter(t => t.weight > 0).map(t => t.icon + ' ' + t.label + ' ×' + t.weight).join(', ')
+    on ? `${x.pool || 0} papers in the pool · tracks: ` + S.ai4ic.tracks.filter(t => t.enabled).map(t => t.icon + ' ' + t.label).join(', ') + ` (≤ ${S.ai4ic.max_per_track || 5} each)`
        : 'Step 6: switch the AI4IC board on', () => openTo('#ai4ic'));
 }
 function ai4icCard() {
   const a = S.ai4ic, x = (ST.store || {}).ai4ic || {}, anc = x.anchors || {};
   const num = (key, lo, hi, label, tip) => h('label', {title: tip}, label + ' ', h('input', {class: 'in w', type: 'number', min: lo, max: hi, step: 1, value: a[key],
     oninput: e => { a[key] = Number(e.target.value); changed(); }}));
-  const track = t => h('div', {class: 'aitrack' + (t.weight > 0 ? '' : ' off')},
-    h('div', {class: 'row'}, h('b', {}, t.icon + ' ' + t.label),
-      h('label', {title: `ai4ic.tracks.${t.k}.weight: added once when any keyword matches (+2 when one is in the title); 0 = off`}, 'Track weight ',
-        h('input', {class: 'in w', type: 'number', min: 0, max: 10, step: 1, value: t.weight,
-          oninput: e => { const v = Number(e.target.value), good = e.target.value !== '' && Number.isInteger(v) && v >= 0 && v <= 10;
-            e.target.classList.toggle('bad', !good); e.target.title = good ? '' : 'A whole number from 0 (off) to 10';
-            if (!good) return;  // v3.8.0: validated (the server checks it again on 💾 Save)
-            t.weight = v; e.target.closest('.aitrack').classList.toggle('off', !(v > 0)); quotaTxt(); changed(); }})),
-      h('span', {class: 'muted small'}, `${t.keywords.length} keyword${t.keywords.length === 1 ? '' : 's'}`)),
-    chips(t.keywords, {placeholder: 'add a phrase…', check: v => v.length > 80 ? 'At most 80 characters' : null}));
+  // v3.8.1: weighted keyword chips like Step 3's pillars (+1 … +5, click cycles), ⇄ to another track, on / off
+  const kwLine = t => `${t.keywords.length} keyword${t.keywords.length === 1 ? '' : 's'}`;
+  const kwCounts = () => a.tracks.forEach(t => { const e = document.querySelector(`[data-aicount="${t.k}"]`); if (e) e.textContent = kwLine(t); });
+  const trackKeys = () => a.tracks.flatMap(t => t.keywords.map(x => x[0].toLowerCase()));
+  function moveTrackKw(t, i) {
+    const others = a.tracks.filter(o => o !== t);
+    const v = prompt(`Move “${t.keywords[i][0]}” to track number:\n` + others.map((o, n) => `${n + 1} = ${o.icon} ${o.label}`).join('\n'));
+    if (v === null) return; const n = parseInt(v, 10);
+    if (!(n >= 1 && n <= others.length)) return alert('No such track');
+    others[n - 1].keywords.push(...t.keywords.splice(i, 1)); renderAi4ic(); changed();
+  }
+  const track = t => h('div', {class: 'aitrack' + (t.enabled ? '' : ' off')},
+    h('div', {class: 'row'},
+      h('label', {title: `ai4ic.tracks.${t.k}.enabled: off = its keywords don't score and it gets no board papers`},
+        h('input', {type: 'checkbox', checked: !!t.enabled, onchange: e => { t.enabled = e.target.checked;
+          e.target.closest('.aitrack').classList.toggle('off', !t.enabled); aiPreview(); changed(); }}),
+        h('b', {}, ' ' + t.icon + ' ' + t.label)),
+      h('span', {class: 'muted small', 'data-aicount': t.k}, kwLine(t))),
+    chips(t.keywords, {weights: true, wrange: [1, 5], defw: 3, placeholder: 'add a phrase…', size: 18,
+      move: i => moveTrackKw(t, i), moveTitle: 'Move to another AI4IC track',
+      check: v => v.length > 80 ? 'At most 80 characters' : null,
+      taken: v => trackKeys().includes(v.toLowerCase()) ? `“${v}” is already in another track: a keyword belongs to one track (⇄ moves it).` : null,
+      after: () => { aiPreview(); kwCounts(); }}));
   const nt = x.taste_pos || 0, nn = (x.taste_neg || 0) + (x.taste_implicit || 0);
-  function quotaLine() { const n = a.tracks.filter(t => t.weight > 0).length, p = a.per_track_size || 5;
-    return `= ${p} per track · ${p * n} total (${n} active track${n === 1 ? '' : 's'})`; }
-  function quotaTxt() { const q = $('#aiquota'); if (q) q.textContent = quotaLine(); }
+  const intIn = (key, lo, hi, def, label, tip) => h('label', {title: tip}, label + ' ',
+    h('input', {class: 'in w', type: 'number', min: lo, max: hi, step: 1, value: a[key] == null ? def : a[key],
+      oninput: e => { const v = Number(e.target.value), good = e.target.value !== '' && Number.isInteger(v) && v >= lo && v <= hi;
+        e.target.classList.toggle('bad', !good); e.target.title = good ? '' : `A whole number from ${lo} to ${hi}`;
+        if (!good) return;  // validated here and again by the server on 💾 Save
+        a[key] = v; aiPreview(); changed(); }}));
+  function aiPreviewText() {  // v3.8.1: how many papers per track pass the floors with the weights you are editing
+    const pv = x.preview || {}, ps = pv.papers || [], mult = pv.title_multiplier || 1.5;
+    const map = {}; a.tracks.forEach(t => { if (t.enabled) t.keywords.forEach(([k, w]) => { map[k.toLowerCase()] = [t.k, w]; }); });
+    const per = a.max_per_track || 5, ms = a.min_score == null ? 10 : a.min_score, mts = a.min_track_score == null ? 4 : a.min_track_score;
+    const on = a.tracks.filter(t => t.enabled), cnt = Object.fromEntries(on.map(t => [t.k, 0])), order = a.tracks.map(t => t.k);
+    for (const p of ps) {
+      const tr = {};
+      for (const [k, it] of p.m || []) { const m = map[String(k).toLowerCase()]; if (!m) continue;
+        const d = tr[m[0]] || (tr[m[0]] = {pts: 0, tw: 0, nt: 0}); d.pts += m[1]; if (it) { d.tw += m[1]; d.nt++; } }
+      const ks = Object.keys(tr); if (!ks.length) continue;
+      let tot = p.b || 0, top = p.c || 0;
+      ks.forEach(k => { tot += tr[k].pts + Math.floor((mult - 1) * tr[k].tw + 0.5); top += tr[k].pts; });
+      const prim = ks.sort((u, v) => tr[v].pts - tr[u].pts || tr[v].nt - tr[u].nt || order.indexOf(u) - order.indexOf(v))[0];
+      if (tot >= ms && top >= mts && prim in cnt) cnt[prim]++;
+    }
+    const shown = on.map(t => Math.min(cnt[t.k], per)), sum = shown.reduce((u, v) => u + v, 0);
+    return {text: on.map((t, i) => `${t.icon} ${shown[i]}`).join(' · ') + ` (${sum} total ≤ ${per * on.length} max)`,
+      tip: 'Pool and board papers that pass min_score and the keyword floor, by primary track, before the cap: ' +
+        on.map(t => `${t.icon} ${cnt[t.k]}`).join(' · ') + '. Uses each paper\'s current keyword matches; a newly added keyword counts after 🔄 Save & Refresh AI4IC Board.'};
+  }
+  function aiPreview() { const e = $('#aiprev'); if (!e) return; const r = aiPreviewText(); e.textContent = '👁️ Board preview: ' + r.text; e.title = r.tip; }
+  const legend = h('div', {class: 'small muted ailegend'}, 'Keyword weights: ',
+    ...[[5, 'core bullseye'], [4, 'specific method / target'], [3, 'mechanism / constraint'], [2, 'supporting term'], [1, 'broad context']]
+      .map(([w, t]) => h('span', {class: 'nowrap'}, h('span', {class: 'wpill w' + w}, '+' + w), ' ' + t + ' ')),
+    '· click a weight to cycle it (+5 → +1), ⇄ moves a keyword to another track, ✕ removes it. A +1 keyword alone never passes the keyword floor.');
   return h('div', {id: 'ai4ic'},
     h('h3', {}, '🤖 AI4IC board ', h('span', {class: 'tip muted small', title: 'A rolling side board next to your pillars and 🌍 Beyond IEEE: AI / LLM methods for analog & mixed-signal IC design, from arXiv, TCAD / DAC / ICCAD / DATE / ICLAD / ISEDA / MLCAD / NeurIPS / ICLR / ICML (OpenAlex) and your own off-pillar IEEE papers. Never a pillar: pillar scoring is untouched. A paper must pass the dual-key gate (AI method AND IC-design task); the tracks, keywords, VIPs and taste below only rank the papers that passed. 0 IEEE API calls; one Sonnet call digests the board.'}, 'ⓘ'),
       a.enabled ? h('span', {class: 'muted small'}, ` · ${x.board || 0} on the board · 🏛️ ${x.pinned || 0} pinned · ${x.pool || 0} in the pool`) : null),
     h('div', {class: 'row'}, toggle(a, 'enabled', 'enabled', 'Run the AI4IC sources on the daily run and show the 🤖 AI4IC view in DASHBOARD.html and its own report, AI4IC_BOARD.html (v3.7.1: not in the weekly report)'),
       toggle(a, 'exclude_digital', 'exclude digital-only work', 'Drop RTL / Verilog / logic synthesis / SAT / SRAM / CIM / accelerator papers unless an analog, transistor, SPICE, schematic or custom-layout cue is present'),
-      h('label', {title: 'ai4ic.per_track_size (v3.8.0): undocumented papers per active track (weight > 0); each paper fills the slot of its strongest track; ✅ / ⭐ / 🗄️ frees a slot for that track; 🏛️ / 📌 pins don\'t count'}, 'per track ',
-        h('input', {class: 'in w', type: 'number', min: 1, max: 10, step: 1, value: a.per_track_size,
-          oninput: e => { const v = Number(e.target.value), good = e.target.value !== '' && Number.isInteger(v) && v >= 1 && v <= 10;
-            e.target.classList.toggle('bad', !good); e.target.title = good ? '' : 'A whole number from 1 to 10';
-            if (!good) return;
-            a.per_track_size = v; quotaTxt(); changed(); }})),
-      h('span', {class: 'muted small aiquota', id: 'aiquota'}, quotaLine()),
       num('pool_days', 30, 1095, 'pool days', 'ai4ic.pool_days: how far back the weekly pool search reaches')),
-    h('h4', {}, '🎯 Engineering Focus Tracks ', h('span', {class: 'tip muted small', title: 'Each matched track adds its weight once (0 = off, up to 10), +2 if a keyword is in the title, and tags the paper (🎛️ / 📐 / 🔄 / 🧱 badges and the DASHBOARD 🤖 AI4IC track filter). A paper hitting several tracks ranks highest. Keywords match whole words; a hyphen or space matches either, plurals and -based / -driven suffixes too.'}, 'ⓘ')),
+    h('div', {class: 'row aicap'},  // v3.8.1: a ceiling and two floors, never a forced quota
+      intIn('max_per_track', 1, 10, 5, '📏 Max candidates per track (cap, not forced)', 'ai4ic.max_per_track (1–10, default 5): at most this many unreviewed board papers per enabled track, each under its one primary track. A scarce track shows only what passes the floors (e.g. 2 / max 5); ✅ / ⭐ / 🗄️ lets the next eligible paper of that track in. 🏛️ / 📌 pins don\'t count.'),
+      intIn('min_score', 1, 40, 10, '🎯 Minimum score (min_score)', 'ai4ic.min_score (1–40, default 10): a pool paper joins the board only with at least this score (gate + rigour + weighted keywords + custom / VIP / taste).'),
+      intIn('min_track_score', 0, 20, 4, '🧭 Keyword floor', 'ai4ic.min_track_score (0–20, default 4): at least this many raw keyword points (track keywords + positive custom keywords; no title boost, no rigour), so github / SPICE rigour points alone never promote an off-topic paper.')),
+    ((r) => h('div', {class: 'aiprev muted', id: 'aiprev', title: r.tip}, '👁️ Board preview: ' + r.text))(aiPreviewText()),
+    h('h4', {}, '🎯 Engineering Focus Tracks ', h('span', {class: 'tip muted small', title: 'v3.8.1: a track scores the sum of its matched keywords\' weights (+1 … +5; a keyword in the title counts 1.5×; a phrase inside a longer matched one counts once). The track with the most keyword points is the paper\'s one primary track: its badge, its DASHBOARD 🤖 AI4IC filter and its board slot. Keywords match whole words; a hyphen or space matches either, plurals too.'}, 'ⓘ')),
+    legend,
     h('div', {class: 'aitracks'}, ...a.tracks.map(track)),
     h('div', {class: 'grid2'},
       h('div', {}, h('h4', {}, '⚖️ Custom keywords ', h('span', {class: 'tip muted small', title: 'ai4ic.custom_keywords: extra phrases with their own weight (−20 … 20, negative = push down), added once per paper.'}, 'ⓘ')),
@@ -3716,7 +3804,7 @@ function ai4icCard() {
       h('div', {}, h('h4', {}, '👤 AI4IC VIP authors ', h('span', {class: 'tip muted small', title: 'ai4ic.vip_authors: a paper co-authored by one of them gets +vip_boost (first given name + surname, as in the pillar VIP list).'}, 'ⓘ')),
         chips(a.vip_authors, {placeholder: 'e.g. Jane Doe'}),
         h('div', {class: 'row'}, num('vip_boost', 0, 10, 'VIP boost +', 'ai4ic.vip_boost (0–10, default 3)')))),
-    h('h4', {}, '🏛️ AI4IC anchors ', h('span', {class: 'tip muted small', title: 'ai4ic.anchors: papers pinned on the 🤖 AI4IC board (🏛️ Anchors & Pinned), outside the board_size quota. A DOI (10.xxxx/…) or an arXiv id: 2401.12345, arXiv:2401.12345, or an arxiv.org/abs/… link. Missing papers are fetched (OpenAlex, else the arXiv API) on 🔄 Save & Refresh. ✅ / ⭐ / 📌 / 🗄️ marks on AI4IC papers also train its own taste model.'}, 'ⓘ')),
+    h('h4', {}, '🏛️ AI4IC anchors ', h('span', {class: 'tip muted small', title: 'ai4ic.anchors: papers pinned on the 🤖 AI4IC board (🏛️ Anchors & Pinned), outside the per-track cap. A DOI (10.xxxx/…) or an arXiv id: 2401.12345, arXiv:2401.12345, or an arxiv.org/abs/… link. Missing papers are fetched (OpenAlex, else the arXiv API) on 🔄 Save & Refresh. ✅ / ⭐ / 📌 / 🗄️ marks on AI4IC papers also train its own taste model.'}, 'ⓘ')),
     chips(a.anchors, {placeholder: '2401.12345 or 10.1109/…', size: 28, clean: v => normId(v) || v,
       check: v => normId(v) ? null : 'An anchor is a DOI (10.xxxx/…) or an arXiv id like 2401.12345',
       label: d => anc[d] ? `${anc[d].venue} ${anc[d].year}: ${(anc[d].title || '').slice(0, 48)}${(anc[d].title || '').length > 48 ? '…' : ''}` : d,

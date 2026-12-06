@@ -64,6 +64,8 @@ Instructions for an AI agent (Claude Code) opened in this folder:
   digest; `--draft-eval` compares the drafts with stored Claude digests at 0 tokens. STARTUP.html has 6 steps
   (Step 3 weekly report setup, Step 4 topic dives and search, Step 5 boosters and deployment, Step 6 the
   optional 🤖 AI4IC side-board; v3.7.1: AI4IC has its own report, output/AI4IC_BOARD.html, not in the weekly one;
-  v3.8.0: 5 tracks incl. ⚡ mixed_signal, per_track_size 5 → 25 board slots, grouped by track).
+  v3.8.0: 5 tracks incl. ⚡ mixed_signal, per_track_size 5 → 25 board slots, grouped by track;
+  v3.8.1: +1 … +5 keyword weights per track, one primary track per paper, max_per_track 5 as a ceiling
+  with min_score 10 / min_track_score 4 floors, never padded).
 - If `paper_store.sqlite` is missing or empty, say so: the user can request the pre-built database from
   the author (README.md, Step 1) or build one with weekly runs and `--topic` dives.

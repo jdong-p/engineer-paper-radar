@@ -706,7 +706,10 @@ def _record(p, cfg, kwmap, keys, in_topic, rel=None):
         # the automatic guess; the page shows the user's override (in the mark, "+si"/"+sim") on top of it
         "silicon_auto": catalog.silicon(p, cfg, auto=True), "pillar": catalog.pillar_of(p, kwmap) if p.get("grp") not in ("beyond", "ai4ic") else 0,
         "beyond": p.get("grp") == "beyond", "ai4ic": p.get("grp") == "ai4ic",
-        "tracks": ai4ic.track_tags(p.get("hits")) if p.get("grp") == "ai4ic" else [],  # v3.6.0 🎛️ 📐 🔄 🧱
+        # v3.6.0 🎛️ 📐 🔄 🧱 ⚡; v3.8.1: [the one primary track] (Tier-2 filter, counts, row badge) + the other
+        # matched tracks (tracks2, shown only in the expanded details)
+        "tracks": [k for k in [ai4ic.track_of(p, cfg)] if k] if p.get("grp") == "ai4ic" else [],
+        "tracks2": [k for k in ai4ic.track_tags(p.get("hits")) if k != ai4ic.track_of(p, cfg)] if p.get("grp") == "ai4ic" else [],
         "preprint": p["doi"].startswith("10.48550/"), "lineage": bool(len(lin) > len(pub)),
         # v3.7.0: 'has' = an arXiv preprint with a formal venue version, 'of' = the venue version of a preprint;
         # bibup = a ⭐ preprint whose venue version is out (switch its cite.bib @misc entry)
@@ -786,7 +789,7 @@ const BY_DOI = Object.fromEntries(P.map(p => [p.doi, p]));
 // dive (topicSel) · 3 = the curation stage inside either (sub)
 let view = PAGE.welcome ? 'all' : 'candidate', q = '', sortKey = 'date', sortDir = -1, topicSel = 'all', wsel = 'all',
   userSorted = false, sub = 'all';
-let asel = 'all';  // v3.6.0: tier 2 of 🤖 AI4IC: 'all' or an engineering track (sizing, schematic, migration, layout)
+let asel = 'all';  // v3.6.0: tier 2 of 🤖 AI4IC: 'all' or an engineering track; v3.8.1: a paper counts under its one primary track
 const TRACKS = PAGE.ai4ic_tracks || [], TRACK = Object.fromEntries(TRACKS.map(t => [t.k, t]));
 const trackShort = t => TRACK[t] ? TRACK[t].icon + ' ' + (TRACK[t].short || TRACK[t].label) : t;  // 🎛️ Sizing
 if (/^#topics?$/.test(location.hash)) view = 'topic';  // v3.0.6: STARTUP.html → 📊 DASHBOARD → 🔎 Topic Dives
@@ -907,7 +910,9 @@ function inTier2(p, v, w, t) {
 // tier 3: stage (st) and ⭐ (c) are independent: a ✅ Selected + ⭐ paper shows under both Selected and Cite
 function stageOk(p, s) {
   const st = stageOf(p.doi), c = citedOf(p.doi);
-  return s === 'all' ? st!=='archived' : s === 'pinned' ? !!p.pin && st!=='archived' : s === 'cite' ? c : st===s;
+  // v3.8.1: an AI4IC 🏛️ / 📌 pin sits outside the per-track cap, so it shows under 🏛️ Anchors & Pinned, not 📋 Candidate
+  return s === 'all' ? st!=='archived' : s === 'pinned' ? !!p.pin && st!=='archived' : s === 'cite' ? c
+    : s === 'normal' && p.ai4ic && p.pin ? false : st===s;
 }
 function matches(p) {
   const st = stageOf(p.doi), c = citedOf(p.doi);
@@ -978,7 +983,8 @@ function tier2() {
     const report = PAGE.ai4ic_report && !PAGE.readonly ? `<a class="btn" href="${escA(PAGE.ai4ic_report)}" target="_blank" ` +
       'title="AI4IC_BOARD.html: 🏛️ anchors and the board with digests, relations and 📈 Preprint → Venue lines">📄 Open AI4IC Report</a>' : '';
     el.innerHTML = `<span class="muted tlabel">🤖 AI4IC:</span>` + b('all', 'All AI4IC', 'The board, its 🏛️ anchors / 📌 pins and every AI4IC paper you reviewed') +
-      TRACKS.map(t => b(t.k, trackShort(t.k), t.icon + ' ' + t.label + (t.on ? '' : ' (weight 0: not scored)'))).join('') +
+      TRACKS.map(t => b(t.k, trackShort(t.k), t.icon + ' ' + t.label + (t.on ? ': papers whose primary track (most keyword points) this is; ' +
+        'at most max_per_track unreviewed candidates' : ' (off: not scored)'))).join('') +
       `<span class="push"></span>` + report + tune;
     return;
   }
@@ -1146,7 +1152,9 @@ function rowHtml(p) {
       `<div class="muted">${esc(p.authors)} ${trk}${tags}</div></td><td class="count c-score">${p.score}</td>` +
       `<td class="c-si">${siCell(p.doi, p.silicon_auto, 'button')}</td><td class="hide-sm c-pillar">${pillarPill(p)}</td>` +
       `<td class="hide-sm muted c-key">${esc(p.key)}</td><td class="c-cur" data-cur="${p.doi}">${curButtons(p.doi)}</td></tr>`;
-    const det = isOpen ? `<tr class="detail"><td colspan="8"><p class="muted">${esc(BADGE.head)}: ${siCell(p.doi, p.silicon_auto, 'button')} ` +
+    const also = (p.tracks2 || []).length ? `<p class="muted small" title="Secondary AI4IC tracks: matched keywords, but fewer points than the primary track">` +
+      `🤖 Also matches: ${p.tracks2.map(t => esc(trackShort(t))).join(' · ')} (filed under ${esc(trackShort((p.tracks || [])[0] || ''))})</p>` : '';  // v3.8.1
+    const det = isOpen ? `<tr class="detail"><td colspan="8">${also}<p class="muted">${esc(BADGE.head)}: ${siCell(p.doi, p.silicon_auto, 'button')} ` +
       `click to cycle ${BADGE.si_icon} ${esc(BADGE.si)} → ${BADGE.sim_icon} ${esc(BADGE.sim)} → automatic (${esc(p.silicon_auto)})</p>` +
       `<p class="muted noteline">🏷️ Tech note: <input class="note" data-doi="${p.doi}" value="${escA(note)}" maxlength="200" ${RO?'readonly':''} ` +
       `placeholder="Key technique / takeaway (e.g. gate-leakage PTAT, floating inverter amp)…" onkeydown="noteKey(event, this)" ` +
@@ -1205,7 +1213,7 @@ def write_dashboard(store, cfg, path, peers=()):
             "notes": {r["doi"]: r["note"] for r in recs if r["note"]},
             "ai4ic": bool((cfg.get("ai4ic") or {}).get("enabled")) or any(r["ai4ic"] for r in recs),  # v3.5.0 tier 2
             "ai4ic_report": "AI4IC_BOARD.html" if (Path(cfg["paths"]["onedrive_root"]) / "AI4IC_BOARD.md").exists() else "",  # v3.7.1: 📄 Open AI4IC Report
-            "ai4ic_tracks": [{"k": t["k"], "icon": t["icon"], "label": t["label"], "short": t["short"], "on": bool(t["weight"])}  # v3.6.0
+            "ai4ic_tracks": [{"k": t["k"], "icon": t["icon"], "label": t["label"], "short": t["short"], "on": t["enabled"]}  # v3.6.0 (v3.8.1: enabled)
                              for t in ai4ic.tracks_of(cfg)],
             "claude_health": claude_health_view(store, cfg),  # v3.5.1 🟡 SYNC · AI login expired
             "pillars": [{"k": f"p{i}", "n": i, "short": catalog.pillar_short(i, n), "name": f"Pillar {i}: {n}"}  # tier 2 of 📅 Weekly Brief
