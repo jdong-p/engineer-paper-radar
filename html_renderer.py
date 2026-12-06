@@ -797,9 +797,9 @@ const open = new Set(), tagOpen = new Set();
 let tagsOn = false; try { tagsOn = localStorage.getItem('paper_radar_tags') === '1'; } catch (e) {}
 // pillars come from config.json "pillars" (catalog.PILLARS): [{k: 'p1', n: 1, short: 'Pillar 1', name: '…'}]
 const PILLARS = PAGE.pillars || [];
-const GROUPS = PILLARS.map(x => [x.k, x.short, x.name]).concat([['beyond', '🌍 Beyond IEEE', '🌍 Beyond IEEE (Nature / Science): the rolling board']])
-  .concat(PAGE.ai4ic ? [['ai4ic', '🤖 AI4IC', '🤖 AI4IC: AI for analog & mixed-signal IC design (arXiv / TCAD / DAC / NeurIPS …), the rolling board']] : []);
-const GROUPED = Object.fromEntries(PILLARS.map(x => [x.k, p => p.pillar === x.n]).concat([['beyond', p => p.beyond], ['ai4ic', p => p.ai4ic]]));
+// v3.7.1: 🤖 AI4IC is its own Tier-1 view only, never part of 📅 Weekly Brief (🌍 Beyond IEEE stays there)
+const GROUPS = PILLARS.map(x => [x.k, x.short, x.name]).concat([['beyond', '🌍 Beyond IEEE', '🌍 Beyond IEEE (Nature / Science): the rolling board']]);
+const GROUPED = Object.fromEntries(PILLARS.map(x => [x.k, p => p.pillar === x.n]).concat([['beyond', p => p.beyond]]));
 const GROUP_LABEL = Object.fromEntries(GROUPS.map(([k, l]) => [k, l]).concat(ANTIQUES.map(a => [a.k, '🏺 ' + a.key])));
 const WEEKS = PAGE.weeks || [];  // [{week, href}] newest first
 let wkSel = WEEKS.length ? WEEKS[0].week : '';
@@ -808,7 +808,7 @@ const FILTERS = [['all','All'],['candidate','📋 Candidate'],['selected','✅ S
   ['weekly','📅 Weekly Brief'],['topic','🔎 Topic Dives']].concat(PAGE.ai4ic ? [['ai4ic','🤖 AI4IC']] : []).concat([
   ['silicon', BADGE.view],['pinned','🏛️ Anchors & Pinned'],['lineage','📈 Journal Extensions'],['archived','🗄️ Archived']]);
 const TIERED = {weekly: true, topic: true, ai4ic: true};  // views with a tier-2 and a tier-3 bar
-const VIEW_TITLE = {weekly: 'The radar\'s own papers: weekly + catch-up + pinned, by pillar, 🌍 Beyond IEEE and 🤖 AI4IC',
+const VIEW_TITLE = {weekly: 'The radar\'s own papers: weekly + catch-up + pinned, by pillar and 🌍 Beyond IEEE (🤖 AI4IC has its own view)',
   topic: 'Papers from your --topic deep-dives, one banner per dive',
   ai4ic: '🤖 AI4IC: AI / LLM methods for analog & mixed-signal IC design, the rolling board + 🏛️ anchors, by engineering track'};
 // which views sit on the main bar and which in 📁 More Views, in order: the user's layout (drag & drop, or
@@ -826,9 +826,10 @@ function normLayout(l) {
   const legacy = a => (Array.isArray(a) ? a : []).flatMap(k => /^p\d+$/.test(k) || k === 'beyond' ? (moved ? [] : (moved = true, ['weekly'])) : [k]);
   const clean = a => legacy(a).filter(k => known.has(k) && !seen.has(k) && seen.add(k));
   const out = l ? {main: clean(l.main), more: clean(l.more), t: Number(l.t) || 0} : {main: [], more: [], t: 0};
-  // a view new to this layout (v3.6.0: 🤖 AI4IC) joins the main bar right after the view before it by default
+  // a view new to this layout joins the main bar right after the view before it by default; v3.7.1: 🤖 AI4IC
+  // always joins at the right end of the main bar, just before 📁 More Views
   DEFAULT_LAYOUT.main.forEach((k, i) => { if (seen.has(k)) return;
-    const prev = DEFAULT_LAYOUT.main.slice(0, i).reverse().find(x => out.main.includes(x));
+    const prev = k === 'ai4ic' ? null : DEFAULT_LAYOUT.main.slice(0, i).reverse().find(x => out.main.includes(x));
     out.main.splice(prev ? out.main.indexOf(prev) + 1 : out.main.length, 0, k); seen.add(k); });
   for (const k of DEFAULT_LAYOUT.more) if (!seen.has(k)) { out.more.push(k); seen.add(k); }
   return out;
@@ -897,7 +898,7 @@ function reviewed(p) { return stageOf(p.doi) !== 'normal' || citedOf(p.doi); }
 // or Beyond IEEE (w = 'all' or a group); in 🔎 Topic Dives, the papers of every dive or of one (t)
 function inTier2(p, v, w, t) {
   if (v === 'weekly' && ANT[w]) return p.antique === ANT[w].key;  // 🏺 a retired pillar's whole collection
-  if (v === 'weekly') return (p.core || (reviewed(p) && (p.pillar > 0 || p.beyond || p.ai4ic))) && (w === 'all' || GROUPED[w](p));
+  if (v === 'weekly') return !p.ai4ic && (p.core || (reviewed(p) && (p.pillar > 0 || p.beyond))) && (w === 'all' || (GROUPED[w] || (() => false))(p));
   if (v === 'topic') return t === 'all' ? p.topics.some(x => DIVE[x.slug] && !DIVE[x.slug].retired) : p.topics.some(x => x.slug === t);
   // v3.6.0 🤖 AI4IC: the board, its 🏛️ / 📌 pins and every reviewed AI4IC paper (the pool stays out), by track
   if (v === 'ai4ic') return p.ai4ic && (p.core || reviewed(p)) && (asel === 'all' || (p.tracks || []).includes(asel));
@@ -972,10 +973,13 @@ function tier2() {
     const b = (t, label, title) => `<button class="btn ${asel===t?'on':''}" title="${escA(title)}" onclick="setA('${t}')">` +
       `${label} <span class="muted count">${n(t)}</span></button>`;
     const tune = PAGE.readonly ? '' : '<a class="btn newdive" href="STARTUP.html#ai4ic" target="_blank" ' +
-      'title="STARTUP.html Step 3: track weights and keywords, custom keywords, VIP authors, anchors, 🔄 Save & Refresh">⚙️ Tune AI4IC Focus ↗</a>';
+      'title="STARTUP.html Step 6 · 🤖 AI4IC Engineering Side-Board: track weights and keywords, custom keywords, VIP authors, anchors, 🔄 Save & Refresh">⚙️ Tune AI4IC Focus ↗</a>';
+    // v3.7.1: the standalone report (AI4IC_BOARD.html, with its own ✅ / ⭐ / 🗄️ boxes), like 📄 Open Weekly Report
+    const report = PAGE.ai4ic_report && !PAGE.readonly ? `<a class="btn" href="${escA(PAGE.ai4ic_report)}" target="_blank" ` +
+      'title="AI4IC_BOARD.html: 🏛️ anchors and the board with digests, relations and 📈 Preprint → Venue lines">📄 Open AI4IC Report</a>' : '';
     el.innerHTML = `<span class="muted tlabel">🤖 AI4IC:</span>` + b('all', 'All AI4IC', 'The board, its 🏛️ anchors / 📌 pins and every AI4IC paper you reviewed') +
       TRACKS.map(t => b(t.k, trackShort(t.k), t.icon + ' ' + t.label + (t.on ? '' : ' (weight 0: not scored)'))).join('') +
-      `<span class="push"></span>` + tune;
+      `<span class="push"></span>` + report + tune;
     return;
   }
   // v3.0.6: ＋ New Topic Dive ↗ opens STARTUP.html's 🔎 Topic Deep-Dive card (not on a read-only peer page)
@@ -1200,6 +1204,7 @@ def write_dashboard(store, cfg, path, peers=()):
             "marks": {r["doi"]: r["mark"] for r in recs}, "bib": {r["doi"]: r["bib"] for r in recs},
             "notes": {r["doi"]: r["note"] for r in recs if r["note"]},
             "ai4ic": bool((cfg.get("ai4ic") or {}).get("enabled")) or any(r["ai4ic"] for r in recs),  # v3.5.0 tier 2
+            "ai4ic_report": "AI4IC_BOARD.html" if (Path(cfg["paths"]["onedrive_root"]) / "AI4IC_BOARD.md").exists() else "",  # v3.7.1: 📄 Open AI4IC Report
             "ai4ic_tracks": [{"k": t["k"], "icon": t["icon"], "label": t["label"], "short": t["short"], "on": bool(t["weight"])}  # v3.6.0
                              for t in ai4ic.tracks_of(cfg)],
             "claude_health": claude_health_view(store, cfg),  # v3.5.1 🟡 SYNC · AI login expired
@@ -1468,6 +1473,9 @@ def _write_pages(store, cfg, log=print):
     # v3.4.2: topic reports only for live dives and recalls (curation.topic_md_files): no orphan pages
     for f in (list(wd.glob("*.md")) if wd.exists() else []) + curation.topic_md_files(cfg, store.meta("topics") or {}):
         write_report_html(f, store, "../DASHBOARD.html", curation.page_sync_config(cfg))
+        pages += 1
+    if (root / "AI4IC_BOARD.md").exists():  # v3.7.1: the standalone 🤖 AI4IC report (briefing_main.write_ai4ic_board)
+        write_report_html(root / "AI4IC_BOARD.md", store, "DASHBOARD.html", curation.page_sync_config(cfg))
         pages += 1
     write_phone_link(cfg)
     log(f"HTML: DASHBOARD.html ({n} papers) + {pages} report pages"

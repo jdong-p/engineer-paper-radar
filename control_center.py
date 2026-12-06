@@ -1369,7 +1369,7 @@ def plan(action, cfg, opts=None):
             "init_data_repo": [["--init-data-repo", str((opts or {}).get("spec") or "<owner/name>")]],
             "refine": [["--refine=" + str(o.get("doi") or "<doi>")]],  # v3.4.0: DASHBOARD.html ✨ AI Refine
             "check_claude": [["--check-claude"]],  # v3.5.1: STARTUP.html 🔄 Re-test Sign-In & Upgrade Drafts
-            "ai4ic_refresh": [["--ai4ic-refresh"]],  # v3.6.0: STARTUP.html Step 3 → 🔄 Save & Refresh AI4IC Board
+            "ai4ic_refresh": [["--ai4ic-refresh"]],  # v3.6.0: STARTUP.html Step 6 → 🔄 Save & Refresh AI4IC Board
             "daily": [[] if claude_on(cfg) else ["--no-claude"]]}[action]
 
 
@@ -1783,7 +1783,7 @@ def api_post(path, req, jobs):
             pend = (req.get("config") or {}).get("ai4ic") if isinstance(req.get("config"), dict) else None
             if action == "ai4ic_refresh" and not (pend.get("enabled") if isinstance(pend, dict) and "enabled" in pend
                                                   else (load_cfg().get("ai4ic") or {}).get("enabled")):  # v3.6.0
-                return 400, {"ok": False, "error": "🔄 Refresh AI4IC Board: switch the 🤖 AI4IC board on first (Step 3)"}
+                return 400, {"ok": False, "error": "🔄 Refresh AI4IC Board: switch the 🤖 AI4IC board on first (Step 6)"}
             if action == "check_claude" and not has_claude(load_cfg()):
                 return 400, {"ok": False, "error": "🔄 Re-test needs the Claude CLI (none found on this machine)"}
             if action == "refine":  # v3.4.0: ✨ AI Refine needs the Claude CLI and one DOI
@@ -2249,7 +2249,7 @@ def render(data):
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=5">
 <title>{NAME} — Setup &amp; Control Center</title><style>{html_renderer.CSS}{CSS}</style></head>
-<body class="ccp"><header class="bar"><h1>⚙️ Setup &amp; Control Center <span class="muted small">v3.7.0</span></h1>
+<body class="ccp"><header class="bar"><h1>⚙️ Setup &amp; Control Center <span class="muted small">v3.7.1</span></h1>
 <span id="mode" class="btn pill" title="">⏳ Connecting…</span>
 <span id="dirty" class="dirty" hidden>● unsaved changes</span>
 <button class="btn sec" onclick="theme()" title="light/dark">◐</button></header>
@@ -2257,7 +2257,7 @@ def render(data):
 <div id="updbanner"></div>
 <section class="card cockpit" id="c-status"></section>
 <section class="card" id="c-console" hidden></section>
-<div class="stepbar"><h2>🧩 Setup in 5 steps</h2><span class="muted small">finished steps fold into one line; click a step to open it</span>
+<div class="stepbar"><h2>🧩 Setup in 6 steps</h2><span class="muted small">finished steps fold into one line; click a step to open it</span>
 <button class="btn small" id="toggleall" onclick="toggleAll()">⊞ Expand All</button></div>
 <details class="step-card" id="s1"><summary><span class="snum">1</span><span class="stitle">Step 1 · Basic Profile &amp; Discipline Preset <em>(Required)</em></span>
 <span class="sbadge" id="s1b"></span><span class="sarrow">▸</span><span class="ssum" id="s1s"></span></summary>
@@ -2265,9 +2265,12 @@ def render(data):
 <details class="step-card" id="s2"><summary><span class="snum">2</span><span class="stitle">Step 2 · Private Shared Repo &amp; Team Sync <em>(Recommended for Teams)</em></span>
 <span class="sbadge" id="s2b"></span><span class="sarrow">▸</span><span class="ssum" id="s2s"></span></summary>
 <div class="sbody"><section id="c-repo"></section><section id="c-schedule"></section></div></details>
-<details class="step-card" id="s3"><summary><span class="snum">3</span><span class="stitle">Step 3 · Research Pillars &amp; 0-Token Keyword Planner <em>(Required)</em></span>
+<details class="step-card" id="s3"><summary><span class="snum">3</span><span class="stitle">Step 3 · 📰 Weekly Report Setup (Pillars &amp; Keywords) <em>(Required)</em></span>
 <span class="sbadge" id="s3b"></span><span class="sarrow">▸</span><span class="ssum" id="s3s"></span></summary>
-<div class="sbody"><section id="c-plan"></section><section id="c-people"></section>
+<div class="sbody"><div class="xlinks"><span class="muted">Also shapes the weekly report:</span>
+<a href="#c-venues" onclick="openTo('#c-venues'); return false;">📚 Watched Venues (Step 1 ↗)</a>
+<a href="#c-schedule" onclick="openTo('#c-schedule'); return false;">⏰ Friday Report Schedule (Step 2 ↗)</a></div>
+<section id="c-plan"></section><section id="c-people"></section>
 <details class="fine" id="fine"><summary>🎛️ Fine-tune keywords &amp; weights per pillar</summary><section id="c-themes"></section></details>
 <section id="s3act"></section></div></details>
 <details class="step-card" id="s4"><summary><span class="snum">4</span><span class="stitle">Step 4 · Topic Deep-Dive &amp; Store Search <em>(Optional)</em></span>
@@ -2276,6 +2279,9 @@ def render(data):
 <details class="step-card" id="s5"><summary><span class="snum">5</span><span class="stitle">Step 5 · Advanced Settings &amp; Boosters <em>(Optional)</em></span>
 <span class="sbadge" id="s5b"></span><span class="sarrow">▸</span><span class="ssum" id="s5s"></span></summary>
 <div class="sbody"><section id="c-advanced"></section><section id="c-deploy"></section></div></details>
+<details class="step-card" id="s6"><summary><span class="snum">6</span><span class="stitle">Step 6 · 🤖 AI4IC Engineering Side-Board <em>(Optional)</em></span>
+<span class="sbadge" id="s6b"></span><span class="sarrow">▸</span><span class="ssum" id="s6s"></span></summary>
+<div class="sbody"><section id="c-ai4ic"></section></div></details>
 <p class="muted foot">Generated <span id="gen"></span>. Secrets (IEEE key, tokens, <code>.env</code>) are never shown or
 stored here: only whether they are set.</p>
 <footer class="ccfoot"><a href="{REPO_URL}" target="_blank" rel="noopener">⭐ Star on GitHub</a> ·
@@ -2290,6 +2296,7 @@ stored here: only whether they are set.</p>
 
 
 CSS = r"""
+.xlinks{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;border:1px dashed var(--line);border-radius:10px;padding:6px 10px;margin:0 0 10px;font-size:13px}
 .topictab tr.retired td:first-child b{color:var(--muted)}.topictab tr.retired{background:var(--chip)}
 .offbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;border:1px dashed var(--warn);border-radius:10px;padding:6px 10px;margin:8px 0;font-size:13.5px}
 .planrow .pact{display:flex;gap:4px;flex-wrap:wrap;align-items:center}.planrow .pmeta{font-size:12.5px;color:var(--muted);white-space:nowrap}
@@ -2771,7 +2778,22 @@ function stepInfo() {
      sum: `🔎 ${nd} dive(s)` + (nr ? ` (+${nr} 🏺)` : '') + ` · ⚡ ${fmt(ST.store.papers)} papers ${ST.store.fts ? 'indexed' : 'searchable (no FTS5 index yet)'}`},
     {id: 's5', req: false, opt: true, done: boosters() === 3, boost: boosters(),
      sum: `🔑 ${boosters()}/3 boosters · Claude AI ${({draft: '🧮 Draft', hybrid: '🔍 Hybrid', full: '🤖 Full'})[claudeMode()]} · ` +
-          ({mesh_lan: '🌐 Virtual Mesh LAN Hub', enterprise: '🏢 Enterprise'}[S.deployment] || '💻 Single PC')}];
+          ({mesh_lan: '🌐 Virtual Mesh LAN Hub', enterprise: '🏢 Enterprise'}[S.deployment] || '💻 Single PC')}].concat(ai4icStep());
+}
+function ai4icOn() { return !!(S.ai4ic && true); }  // v3.7.1: Step 6 exists
+function ai4icStep() {  // v3.7.1 Step 6 · 🤖 AI4IC Engineering Side-Board
+  if (!ai4icOn()) return [];
+  const a = S.ai4ic, x = (ST.store || {}).ai4ic || {}, on = !!a.enabled;
+  const nt = x.taste_pos || 0, nn = (x.taste_neg || 0) + (x.taste_implicit || 0), taste = nt >= 4 && nn >= 4;
+  const tr = (a.tracks || []).filter(t => t.weight > 0).length;
+  return [{id: 's6', req: false, ai: true, done: on,
+    pill: on ? `🟢 Active · ${x.board || 0} board / ${x.pool || 0} pool` : '⚪ Optional (Off)',
+    sum: `🎛️ ${tr} track${tr === 1 ? '' : 's'} · ${(a.vip_authors || []).length} VIPs · ${(a.anchors || []).length} anchors · 🧠 taste ${taste ? 'on' : `off (${nt}+ / ${nn}−)`}`}];
+}
+function renderAi4ic() {  // v3.7.1: the 🤖 AI4IC card lives in Step 6 (was inside Step 3's fine-tune block)
+  const st = $('#s6'); if (!st) return;
+  st.hidden = !ai4icOn();
+  fill($('#c-ai4ic'), ai4icOn() ? ai4icCard() : null);
 }
 function renderSteps() {
   const fresh = !(ST.store.papers > 0) && !ST.pillars.ready, info = stepInfo();
@@ -2779,12 +2801,12 @@ function renderSteps() {
   for (const x of info) {
     const el = $('#' + x.id), b = $('#' + x.id + 'b'); if (!el) continue;
     el.classList.toggle('done', x.done);
-    b.className = 'sbadge' + (x.done ? ' ok' : (x.req ? ' need' : ((x.opt || x.tool) && core ? ' boost' : '')));
-    b.textContent = x.tool ? x.pill
+    b.className = 'sbadge' + (x.ai ? (x.done ? ' boost' : '') : x.done ? ' ok' : (x.req ? ' need' : ((x.opt || x.tool) && core ? ' boost' : '')));
+    b.textContent = x.tool || x.ai ? x.pill
       : x.opt ? (x.boost === 3 ? '✅ 3/3 Boosters Active' : x.boost ? `🟢 ${x.boost}/3 Boosters Active` : core ? '🟢 Ready · 0-Token Mode' : '⚪ Optional')
       : x.done ? '✅ Complete' : (x.req ? '⚠️ Needs setup' : '⚪ Not set up');
     $('#' + x.id + 's').textContent = x.sum;
-    if (AUTO) el.open = (x.opt || x.tool) ? false : (fresh ? true : (x.req && !x.done));
+    if (AUTO) el.open = (x.opt || x.tool || x.ai) ? false : (fresh ? true : (x.req && !x.done));
   }
   fill($('#s3act'), h('div', {class: 'runbar'}, h('button', {class: 'btn', onclick: () => save()}, '💾 Save Config'),
     runBtn('rescore_and_seed', null, true, '💾 ▶ Save, Rescore & Update Dashboard', 'go'),
@@ -2818,7 +2840,7 @@ const RUN_TIPS = {
   topic_recall: '--recall: search the whole local store (archived papers and the corpus included) for this topic. 0 API calls, 0 tokens; writes Topic_Dives/<date>_recall_<topic>.html.',
   topic_dive: '--topic: local store + OpenAlex (+ IEEE reserve / PubMed), 6 classics + 8 recent papers, Claude synthesis (or 0-token tables), lineage map, and the dashboard\'s 🔎 Topic Dives.',
   drop_topic: '--drop-topic: remove a dive from 🔎 Topic Dives.',
-  ai4ic_refresh: 'Saves Step 3, then --ai4ic-refresh: re-scores the 🤖 AI4IC pool with your track weights / keywords, custom keywords, VIPs and taste, pins ai4ic.anchors as 🏛️, re-ranks the board (untouched candidates make room for better ones), writes 🧮 0-token drafts for new arrivals and rebuilds DASHBOARD.html. v3.7.0: also the citation trail (+4 for citing an anchor / ✅ / ⭐ AI4IC paper) and arXiv → venue links found in the store. 0 tokens, no searches, a few seconds.',
+  ai4ic_refresh: 'Saves Step 6, then --ai4ic-refresh: re-scores the 🤖 AI4IC pool with your track weights / keywords, custom keywords, VIPs and taste, pins ai4ic.anchors as 🏛️, re-ranks the board (untouched candidates make room for better ones), writes 🧮 0-token drafts for new arrivals and rebuilds DASHBOARD.html and AI4IC_BOARD.html. v3.7.0: also the citation trail (+4 for citing an anchor / ✅ / ⭐ AI4IC paper) and arXiv → venue links found in the store. 0 tokens, no searches, a few seconds.',
   check_claude: '--check-claude: one tiny claude -p call (the audit model) to test the sign-in; if it works, the 🧮 fallback drafts are upgraded to full 🤖 digests now (≤ digests_per_day_max) and the dashboard is rebuilt.'};
 function runBtn(a, extra, primary, label, cls) {
   return h('button', {class: 'btn' + (primary ? ' primary' : '') + (cls ? ' ' + cls : ''), title: RUN_TIPS[a], 'data-run': a,
@@ -3041,7 +3063,6 @@ function renderThemes() {
         chips(S.negative_keywords, {placeholder: 'e.g. phased array'})),
       h('div', {}, h('h3', {}, '🌍 Beyond-IEEE themes ', h('span', {class: 'tip muted small', title: 'beyond_ieee.key1_themes: application themes of your research (e.g. wearable, implantable, 6G). Empty = the Nature/Science board stays off.'}, 'ⓘ')),
         chips(S.key1_themes, {placeholder: 'e.g. wearable'}))),
-    S.ai4ic ? ai4icCard() : null,
     h('h3', {}, 'Negative override (regex on the title) ', h('span', {class: 'tip muted small', title: 'When the title matches, a negative keyword only costs negative_penalty instead of zeroing the paper. Python regex; (?i) = case-insensitive. Empty = off.'}, 'ⓘ')),
     ta({class: 'in wide mono', value: S.negative_override, placeholder: '(?i)harvest|temperature sensor|…', oninput: e => { S.negative_override = e.target.value; changed(); }}, {single: ''}),
     h('div', {class: 'row'}, h('label', {}, 'min_score ', h('input', {class: 'in w', type: 'number', min: 0, max: 1000, step: 1, value: S.min_score,
@@ -3056,6 +3077,7 @@ function renderThemes() {
       h('span', {class: 'muted small'}, 'Weekly runs fetch the newest papers (last 7 days); ⏪ Catch-up and Seed Pillars also pull high-scoring corpus papers published since this year.')));
   renderPillarCounts();
   renderPlan();
+  renderAi4ic();
 }
 
 // ---------- 🔎 Topic Deep-Dive & Local Recall (v3.0.6, topic.py) ----------
@@ -3647,12 +3669,12 @@ function ai4icOut() {  // the page's S.ai4ic → config.json "ai4ic" (tracks as 
   a.tracks = Object.fromEntries((a.tracks || []).map(t => [t.k, {weight: t.weight, keywords: t.keywords}]));
   return a;
 }
-function ai4icPill() {  // the cockpit's quick jump to Step 3 → 🤖 AI4IC
+function ai4icPill() {  // the cockpit's quick jump to Step 6 · 🤖 AI4IC
   if (!S.ai4ic) return null;  // v3.5.3: the Starter Edition has the board too
   const x = (ST.store || {}).ai4ic || {}, on = !!S.ai4ic.enabled;
   return spill('opt' + (on ? ' on' : ''), (on ? '🟢' : '⚪') + ` 🤖 AI4IC` + (on ? ` · ${x.board || 0} on board · 🏛️ ${x.pinned || 0}` : ' · off'),
     on ? `${x.pool || 0} papers in the pool · tracks: ` + S.ai4ic.tracks.filter(t => t.weight > 0).map(t => t.icon + ' ' + t.label + ' ×' + t.weight).join(', ')
-       : 'Step 3: switch the AI4IC board on', () => openTo('#ai4ic'));
+       : 'Step 6: switch the AI4IC board on', () => openTo('#ai4ic'));
 }
 function ai4icCard() {
   const a = S.ai4ic, x = (ST.store || {}).ai4ic || {}, anc = x.anchors || {};
@@ -3669,7 +3691,7 @@ function ai4icCard() {
   return h('div', {id: 'ai4ic'},
     h('h3', {}, '🤖 AI4IC board ', h('span', {class: 'tip muted small', title: 'A rolling side board next to your pillars and 🌍 Beyond IEEE: AI / LLM methods for analog & mixed-signal IC design, from arXiv, TCAD / DAC / ICCAD / DATE / ICLAD / ISEDA / MLCAD / NeurIPS / ICLR / ICML (OpenAlex) and your own off-pillar IEEE papers. Never a pillar: pillar scoring is untouched. A paper must pass the dual-key gate (AI method AND IC-design task); the tracks, keywords, VIPs and taste below only rank the papers that passed. 0 IEEE API calls; one Sonnet call digests the board.'}, 'ⓘ'),
       a.enabled ? h('span', {class: 'muted small'}, ` · ${x.board || 0} on the board · 🏛️ ${x.pinned || 0} pinned · ${x.pool || 0} in the pool`) : null),
-    h('div', {class: 'row'}, toggle(a, 'enabled', 'enabled', 'Run the AI4IC sources on the daily run and show the 🤖 AI4IC view in DASHBOARD.html and the weekly report'),
+    h('div', {class: 'row'}, toggle(a, 'enabled', 'enabled', 'Run the AI4IC sources on the daily run and show the 🤖 AI4IC view in DASHBOARD.html and its own report, AI4IC_BOARD.html (v3.7.1: not in the weekly report)'),
       toggle(a, 'exclude_digital', 'exclude digital-only work', 'Drop RTL / Verilog / logic synthesis / SAT / SRAM / CIM / accelerator papers unless an analog, transistor, SPICE, schematic or custom-layout cue is present'),
       num('board_size', 1, 30, 'board size', 'ai4ic.board_size: undocumented papers on the board at once (✅ / ⭐ / 🗄️ frees a slot; 🏛️ / 📌 pins don\'t count)'),
       num('pool_days', 30, 1095, 'pool days', 'ai4ic.pool_days: how far back the weekly pool search reaches')),
@@ -4259,7 +4281,7 @@ async function connect(again) {
   }
 }
 buildKW(); renderAll(); baseline = snapshot(); changed(); connect();
-if (/^#(c-[a-z]+|s[1-5])$/.test(location.hash)) setTimeout(() => openTo(location.hash), 50);  // #c-topic → Step 4, #c-advanced → Step 5
+if (/^#(c-[a-z0-9]+|s[1-6])$/.test(location.hash)) setTimeout(() => openTo(location.hash), 50);  // #c-topic → Step 4, #c-advanced → Step 5, #c-ai4ic → Step 6
 // v3.0.7: the dashboard's ＋ Add Pillar / ＋ New Topic Dive pills land in the guided flows
 if (location.hash === '#add-theme') setTimeout(() => { openTo('#c-plan'); addPillarWizard(); }, 300);
 if (location.hash === '#topic-dive') setTimeout(() => openTo('#c-topic', '#topicq'), 300);

@@ -213,8 +213,8 @@ def topic_md_files(cfg, topics=None):
 
 def report_files(cfg, topics=None):
     root = Path(cfg["paths"]["onedrive_root"])
-    files = [root / "MASTER_TABLE.md"] + list(Path(cfg["paths"]["weekly_dir"]).glob("*.md")) \
-        + topic_md_files(cfg, topics)
+    files = [root / "MASTER_TABLE.md", root / "AI4IC_BOARD.md"] + list(Path(cfg["paths"]["weekly_dir"]).glob("*.md")) \
+        + topic_md_files(cfg, topics)  # v3.7.1: the standalone 🤖 AI4IC report has ✅ / ⭐ / 🗄️ boxes too
     return sorted((f for f in files if f.exists()), key=lambda f: f.stat().st_mtime)
 
 

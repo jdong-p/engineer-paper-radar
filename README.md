@@ -1,4 +1,4 @@
-# 📡 Engineer Paper Radar (v3.7.0)
+# 📡 Engineer Paper Radar (v3.7.1)
 
 **A free, local radar for new engineering and science papers, tuned to your own research.**
 
@@ -31,8 +31,28 @@ bioRxiv / medRxiv）** 以及 **化学与材料**。纯 Python 标准库：无�
 `STARTUP.html` 配置和运行，用 `DASHBOARD.html` 阅读和标记。`config.json`、数据库和 `output/` 只在你的电脑上，不进 Git。
 团队可选用私有数据仓库共享干净语料和各自的标记。每周五：07:00 拉取并在本地生成周报，上午整理，12:00 上传。
 
-## ✨ What's new in v3.7.0
-*v3.7.0 亮点*
+## ✨ What's new in v3.7.1
+*v3.7.1 亮点*
+
+1. **🤖 AI4IC gets its own report and its own setup step (v3.7.1):** the 🤖 AI4IC board is no longer part of the
+   weekly report. `Weekly_Briefings/<week>.md` / `.html` and the Friday synthesis keep your pillars and
+   🌍 Beyond IEEE only (no AI4IC section, cite.bib banner or "AI4IC Engineering Highlights"), and the dashboard's
+   📅 Weekly Brief bar is All Weekly · P1…PN · 🌍 Beyond IEEE · 📄 Open Weekly Report. AI4IC papers have their own
+   Tier-1 view, **🤖 AI4IC**, at the right end of the main bar; its bar gains **📄 Open AI4IC Report**, which opens
+   the new standalone **`AI4IC_BOARD.html`** (and `AI4IC_BOARD.md`, both in `output/`). The report holds the
+   📈 cite.bib upgrade note, the 🏛️ pinned anchors and the board with track badges, digests, Relations and
+   📈 Preprint → Venue lines, and its own ✅ / ⭐ / 🗄️ boxes (synced like every other report). It is rewritten on
+   every run, `--sync`, `--ai4ic-scan` / `--ai4ic-refresh` / `--ai4ic-lineage` and mark flag, whenever
+   `ai4ic.enabled` is on; `INDEX.md` links it. In `STARTUP.html`, **Step 3 is now 📰 Weekly Report Setup
+   (Pillars & Keywords)**, with a one-line link bar to 📚 Watched Venues (Step 1) and ⏰ Friday Report Schedule
+   (Step 2), and the AI4IC card moved to a new **Step 6 · 🤖 AI4IC Engineering Side-Board (Optional)**, with a
+   status pill (🟢 Active · N board / M pool, or ⚪ Optional (Off)) and a summary of tracks, VIPs, anchors and taste.
+   `STARTUP.html#ai4ic` and ⚙️ Tune AI4IC Focus ↗ open Step 6.\
+   🤖 AI4IC 不再出现在周报和周五综述中（周报只保留研究方向和 🌍 Beyond IEEE），改为独立报告 `AI4IC_BOARD.html` / `.md`
+   （含锚点、看板论文、引用关系和 ✅ / ⭐ / 🗄️ 勾选框），面板 🤖 AI4IC 视图新增 “📄 Open AI4IC Report” 按钮。STARTUP.html
+   第 3 步改为“📰 周报设置（方向与关键词）”，AI4IC 设置移至新的第 6 步。
+
+Earlier v3.6.0–v3.7.0 highlights: *v3.6.0–v3.7.0 亮点：*
 
 1. **🎯 AI4IC Engineering Focus Tracks & its own Tier-1 view (v3.6.0):** the 🤖 AI4IC board now ranks papers by
    four engineering tracks, **🎛️ Sizing**, **📐 Schematic**, **🔄 Migration** and **🧱 Layout**
@@ -42,7 +62,7 @@ bioRxiv / medRxiv）** 以及 **化学与材料**。纯 Python 标准库：无�
    a separate AI4IC taste model trained by your ✅ / ⭐ / 📌 / 🗄️ marks on AI4IC papers. The dual-key gate (AI
    method AND IC-design task) is unchanged: these settings only rank what passed. `DASHBOARD.html` has a **🤖 AI4IC**
    view after 🔎 Topic Dives (All AI4IC / 🎛️ / 📐 / 🔄 / 🧱 with counts, then the stage bar) and track badges on
-   every AI4IC row. `STARTUP.html` Step 3 edits tracks, keywords, VIPs and anchors, and **🔄 Save & Refresh AI4IC
+   every AI4IC row. `STARTUP.html` Step 3 (Step 6 since v3.7.1) edits tracks, keywords, VIPs and anchors, and **🔄 Save & Refresh AI4IC
    Board** re-ranks at 0 tokens (`--ai4ic-refresh`). `python briefing.py --add 2401.12345 --ai4ic [--cite]` pins a
    paper (bare arXiv ids work; the arXiv API is the fallback when OpenAlex doesn't know a preprint).\
    🤖 AI4IC 看板新增四个工程方向（尺寸优化、原理图、工艺迁移、版图），按权重排序并在面板上显示徽章和筛选；可设自定义关键词、
@@ -78,9 +98,9 @@ Earlier v3.4.4–v3.5.3 highlights: *v3.4.4–v3.5.3 亮点：*
    pool from arXiv, OpenAlex (kept only from the listed `venues`) and your store's own off-pillar papers; a paper needs
    an AI method **and** an IC-design task (`exclude_digital` drops RTL / logic synthesis / SRAM / CIM / accelerator
    work without an analog cue). Each card gets a "System & Workflow Takeaway" (`ai4ic.takeaway_target` says for whom;
-   empty = a generic analog-designer workflow). Switch it on in `STARTUP.html` Step 3 or `config.json` → `ai4ic`;
+   empty = a generic analog-designer workflow). Switch it on in `STARTUP.html` Step 6 (v3.7.1) or `config.json` → `ai4ic`;
    `python briefing.py --ai4ic-scan` refills it now. Unselected, uncited arXiv / non-IEEE AI4IC papers stay out of the
-   share database and `peers/<you>.json` unless `ai4ic.share` is true. See [The 🤖 AI4IC board](#ai4ic-board).\
+   share database and `peers/<you>.json` unless `ai4ic.share` is true. See [The 🤖 AI4IC board](#the--ai4ic-board).\
    新增 🤖 AI4IC 滚动看板（默认关闭）：收集“用 AI / LLM 做模拟与混合信号 IC 设计”的论文，像 🌍 Beyond IEEE 一样独立于支柱，
    保留最好的 10 篇；未选中、未引用的 arXiv / 非 IEEE 论文默认不进入共享。
 3. **🎚️ A 6-point topical floor (v3.4.4):** a non-pinned paper becomes a daily or catch-up candidate only with
@@ -418,18 +438,18 @@ python3 briefing.py --gui
   version they found and show the one-line install command.\
   支持 Python **3.8 及以上**；版本过旧或未安装时，启动器和 `briefing.py` 会显示找到的版本和一行安装命令。
 
-### Step 2: Work through the 5 steps in `STARTUP.html`
-*第二步：在 `STARTUP.html` 中完成 5 个步骤*
+### Step 2: Work through the 6 steps in `STARTUP.html`
+*第二步：在 `STARTUP.html` 中完成 6 个步骤*
 
 At the top, the **cockpit** shows **🎯 Required Setup** (`X/3 Ready`: 📚 Paper Store, 🧭 Pillars,
 ✉️ Contact Email), **🤝 Shared Data Repo & Peers**, and **⚙️ Optional Boosters** (IEEE API, Claude AI, Taste
 Model: missing ones are fine, the radar runs in 0-token mode). Click a status pill to jump to the step that
-sets it. Below, five numbered steps (1–3 core setup, 4–5 optional) open by themselves while they still need you, and fold into one line with
+sets it. Below, six numbered steps (1–3 core setup, 4–6 optional) open by themselves while they still need you, and fold into one line with
 **✅ Complete** when they are done (**⊞ Expand All** opens them all).
 
 页面顶部的 **驾驶舱** 显示 **🎯 必需设置**（`X/3 Ready`：论文库、方向、联系邮箱）、**🤝 共享数据仓库与同伴** 和
 **⚙️ 可选增强**（IEEE API、Claude AI、口味模型：缺少也没关系，雷达以 0 token 模式运行）。点击状态标签可跳到对应步骤。
-下方的五个编号步骤（1–3 为核心设置，4–5 可选）在需要你处理时自动展开，完成后折叠为一行并显示 **✅ Complete**。
+下方的六个编号步骤（1–3 为核心设置，4–6 可选）在需要你处理时自动展开，完成后折叠为一行并显示 **✅ Complete**。
 
 1. **Step 1 · Basic Profile & Discipline Preset (required):** type your **✉️ Contact E-mail** (Crossref and
    OpenAlex answer faster with it) and **💾 Save Step 1**; then click **Apply** on your discipline: 🔬 IC &
@@ -449,13 +469,14 @@ sets it. Below, five numbered steps (1–3 core setup, 4–5 optional) open by t
    `../<仓库名>`；**📥 Read / Pull** 载入全部论文；**📦 Clone / Init** 可创建自己的私有仓库。**🏷️ 共享标签**（默认开启）
    决定是否把你的标记写入 `peers/<你>.json`。**⏰ 周五计划** 设置周五两个时间（07:00 本地更新并拉取、12:00 上传），
    **⏰ Save & Apply** 写入系统计划任务。单人使用无需任何仓库。
-3. **Step 3 · Research Pillars & 0-Token Keyword Planner (required):** name 1–9 pillars (a pillar is one
+3. **Step 3 · 📰 Weekly Report Setup (Pillars & Keywords) (required):** everything that shapes the weekly
+   report (a link bar at the top jumps to 📚 Watched Venues in Step 1 and ⏰ Friday Report Schedule in Step 2). Name 1–9 pillars (a pillar is one
    research direction, e.g. "Pipelined & Ring-Amp ADCs"), add **2–5 anchor DOIs** (papers you love) and a few
    **rough seed words** per pillar, click **🪄 Auto-Plan Keywords, Weights & VIPs (from Anchors + Seeds)**,
    review the preview and **✅ Apply Selected to My Config**. **＋ Add New Pillar (Guided)** adds one more
    later. Every keyword stays editable under **🎛️ Fine-tune keywords & weights per pillar** (click a weight to
    change it).\
-   **第 3 步 · 研究方向与 0 token 关键词规划（必需）**：命名方向、添加 2–5 篇锚点论文 DOI 和几个粗略的种子词，点击
+   **第 3 步 · 📰 周报设置（方向与关键词，必需）**：命名方向、添加 2–5 篇锚点论文 DOI 和几个粗略的种子词，点击
    **🪄 Auto-Plan**，在预览中勾选后点 **✅ Apply Selected to My Config**。所有关键词都可在 **🎛️ Fine-tune** 中修改。
 4. **Step 4 · Topic Deep-Dive & Store Search (optional):** 🔎 Topic Deep-Dive & Local Recall (a query, year and
    count controls, `0-Token Fast Mode`, and your existing dives with Report / Promote / Retire / Restore / Delete)
@@ -465,6 +486,10 @@ sets it. Below, five numbered steps (1–3 core setup, 4–5 optional) open by t
    the **Claude AI** digest mode 🧮 / 🔍 / 🤖, the taste model), 🖥️ Deployment (💻 Single PC / Standalone or
    🌐 Virtual Mesh LAN Hub), and one line linking to your venues (Step 1) and schedule (Step 2).\
    **第 5 步 · 高级设置与增强（可选）**：IEEE 密钥、Claude 摘要模式、口味模型、部署方式，以及指向期刊会议（第 1 步）和计划（第 2 步）的链接。
+6. **Step 6 · 🤖 AI4IC Engineering Side-Board (optional, v3.7.1):** the [🤖 AI4IC board](#the--ai4ic-board) switch,
+   Engineering Focus Tracks, custom keywords, VIPs, anchors, takeaway target, arXiv categories and
+   **🔄 Save & Refresh AI4IC Board**. Its pill reads 🟢 Active · N board / M pool or ⚪ Optional (Off).\
+   **第 6 步 · 🤖 AI4IC 工程侧板（可选）**：AI4IC 开关、四个工程方向、自定义关键词、VIP、锚点和一键重新排序。
 
 **🎯 How keyword weights work (min_score = 5).** A paper becomes a candidate when the weights of the keywords
 in its title, abstract and index terms add up to `min_score`:
@@ -989,7 +1014,7 @@ arXiv 检索式。每周运行按时间倒序分页查询，只保留标题或�
 ### The 🤖 AI4IC board
 *🤖 AI4IC 看板*
 
-Off by default (`config.json` → `ai4ic.enabled`, or `STARTUP.html` Step 3). Meant for the IC / ECE preset: a rolling
+Off by default (`config.json` → `ai4ic.enabled`, or `STARTUP.html` Step 6). Meant for the IC / ECE preset: a rolling
 side board of **AI / LLM methods for analog & mixed-signal IC design**, shown as 🤖 AI4IC on the dashboard next to
 🌍 Beyond IEEE and never counted as a pillar. Sources: arXiv (`ai4ic.arxiv`: its own `categories` and `queries`,
 daily over `lookback_days`, the whole `pool_days` every `pool_refresh_days`), OpenAlex searches
@@ -998,6 +1023,10 @@ method and an IC-design task; `exclude_digital` drops digital-only work. SPICE, 
 code and benchmarks rank a paper higher, and the best `board_size` (10) stay on the board. Each card's digest ends
 with a **System & Workflow Takeaway** written for `takeaway_target` (leave it empty for a generic analog-designer
 workflow). `python briefing.py --ai4ic-scan` refills the board now and writes `AI4IC_BOARD.md`.
+
+Since v3.7.1 the board is not in the weekly report or the Friday synthesis: it has its own report,
+`output/AI4IC_BOARD.html` / `.md` (📄 Open AI4IC Report on the dashboard's 🤖 AI4IC bar; ✅ / ⭐ / 🗄️ boxes),
+rewritten on every run while `ai4ic.enabled` is on.
 
 Since v3.6.0 the board is ranked by four **Engineering Focus Tracks** (`ai4ic.tracks`: 🎛️ sizing, 📐 schematic,
 🔄 migration, 🧱 layout, each `{"weight": 0–10, "keywords": [...]}`), `custom_keywords`, `vip_authors` /
@@ -1009,9 +1038,9 @@ hint for ⭐ preprints), and a paper citing an anchor or a ✅ / ⭐ AI4IC paper
 (default) unselected, uncited arXiv and non-IEEE AI4IC papers never enter the share database or `peers/<you>.json`;
 AI4IC papers that are shared travel as ordinary IEEE-group papers.
 
-默认关闭（`ai4ic.enabled` 或 STARTUP.html 第 3 步），适合 IC / 电子工程预设：面板上的 🤖 AI4IC 滚动看板收集“用 AI / LLM 做
+默认关闭（`ai4ic.enabled` 或 STARTUP.html 第 6 步），适合 IC / 电子工程预设：面板上的 🤖 AI4IC 滚动看板收集“用 AI / LLM 做
 模拟与混合信号 IC 设计”的论文，不算支柱。来源为 arXiv、OpenAlex（仅保留 `venues` 中的期刊会议）和库中支柱外的论文；必须同时
-包含 AI 方法和 IC 设计任务，保留最好的 10 篇。`--ai4ic-scan` 立即刷新。默认 `share: false`：未选中、未引用的 arXiv / 非 IEEE
+包含 AI 方法和 IC 设计任务，保留最好的 10 篇。`--ai4ic-scan` 立即刷新。v3.7.1 起不进入周报，独立报告为 `AI4IC_BOARD.html`。默认 `share: false`：未选中、未引用的 arXiv / 非 IEEE
 论文不会进入共享。
 
 ### AI digests with the Claude Code CLI
@@ -1416,7 +1445,7 @@ python briefing.py --adopt-external                     # later: take the ones t
 | `--claude-mode draft\|hybrid\|full` | This run only: the digest mode (overrides `config.json` → `claude.mode`) |
 | `python briefing.py --refine DOI` | ✨ AI Refine: one full Claude digest for this paper now |
 | `python briefing.py --check-claude` | One tiny Claude test call; if it works, upgrade the 🧮 fallback drafts to full digests |
-| `python briefing.py --ai4ic-scan` | 🤖 AI4IC board now: rescan the store, search arXiv / OpenAlex, refill and digest the board, write `AI4IC_BOARD.md` |
+| `python briefing.py --ai4ic-scan` | 🤖 AI4IC board now: rescan the store, search arXiv / OpenAlex, refill and digest the board, write `AI4IC_BOARD.md` / `.html` |
 | `python briefing.py --ai4ic-refresh` | 🤖 AI4IC: re-score with the tracks / keywords / VIPs, pin `ai4ic.anchors`, re-rank the board (0 tokens, no search) |
 | `python briefing.py --ai4ic-lineage` | 🤖 AI4IC: OpenAlex references / key prior work, citation trail, arXiv preprint → venue links, then the refresh (0 IEEE calls) |
 | `python briefing.py --add <DOI or arXiv id> --ai4ic [--cite]` | Pin a paper on the 🤖 AI4IC board (e.g. `2401.12345`) |
@@ -1551,7 +1580,7 @@ If Engineer Paper Radar helps your research, please cite it. GitHub's **"Cite th
   author    = {jdong-p},
   title     = {{Engineer Paper Radar: Automated Literature Intelligence, Verification Filtering, and Federated Curation}},
   year      = {2026},
-  version   = {3.7.0},
+  version   = {3.7.1},
   url       = {https://github.com/jdong-p/engineer-paper-radar},
   license   = {MIT},
   note      = {Contributors: Daidingxx}
