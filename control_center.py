@@ -100,7 +100,7 @@ GIT_TIMEOUT = 4        # s: one git ls-remote; a slow or offline network never h
 DEPLOYMENTS = ("local", "mesh_lan")  # 🏢 enterprise is only an easter egg in STARTUP.html
 HOST_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,99}$")
 ARXIV_KEYS = ("enabled", "share", "queries", "categories", "must_all", "exclude_any")
-AI4IC_INTS = {"board_size": (1, 30), "pool_days": (30, 1095), "vip_boost": (0, 10)}  # v3.5.0 (v3.6.0: vip_boost)
+AI4IC_INTS = {"board_size": (1, 60), "per_track_size": (1, 10), "pool_days": (30, 1095), "vip_boost": (0, 10)}  # v3.5.0 (v3.6.0: vip_boost; v3.8.0: per_track_size, board_size an optional ceiling)
 STARTER_ONLY = {"arxiv"}  # the Minisforum radar edits pillars too (v3.3.1: all of them, P1–P4 included)
 
 
@@ -259,7 +259,7 @@ def ai4ic_cfg(cfg):
     import ai4ic
     a = cfg.get("ai4ic") or {}
     return {"enabled": bool(a.get("enabled")), "exclude_digital": a.get("exclude_digital", True) is not False,
-            "board_size": int(a.get("board_size", 10)), "pool_days": int(a.get("pool_days", 365)),
+            "per_track_size": ai4ic.quota(cfg)[0], "pool_days": int(a.get("pool_days", 365)),  # v3.8.0
             "takeaway_target": str(a.get("takeaway_target") or ""),
             "categories": list((a.get("arxiv") or {}).get("categories") or []),
             # v3.6.0: the Engineering Focus Tracks, custom keywords, VIP authors and anchors
@@ -2249,7 +2249,7 @@ def render(data):
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=5">
 <title>{NAME} — Setup &amp; Control Center</title><style>{html_renderer.CSS}{CSS}</style></head>
-<body class="ccp"><header class="bar"><h1>⚙️ Setup &amp; Control Center <span class="muted small">v3.7.1</span></h1>
+<body class="ccp"><header class="bar"><h1>⚙️ Setup &amp; Control Center <span class="muted small">v3.8.0</span></h1>
 <span id="mode" class="btn pill" title="">⏳ Connecting…</span>
 <span id="dirty" class="dirty" hidden>● unsaved changes</span>
 <button class="btn sec" onclick="theme()" title="light/dark">◐</button></header>
@@ -2383,6 +2383,7 @@ body.ccp{font-size:16px;line-height:1.55}.ccp .small,.ccp .foot,.ccp .ccfoot{fon
 .btn.go{background:#1e8e3e;border-color:#1e8e3e;color:#fff;font-weight:700}.btn.go:hover{filter:brightness(1.08)}
 .cc .aitracks{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:10px;margin:6px 0 10px}
 .cc .aitrack{border:1px solid var(--line);border-radius:10px;padding:8px 10px}.cc .aitrack.off{opacity:.55}
+.cc input.in.bad{border-color:var(--warn);outline:1px solid var(--warn)}.cc .aiquota{font-weight:600}
 .cc .cockpit{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(250px,1fr);gap:16px 22px;border-width:2px;padding:16px 18px}
 .pods{display:grid;gap:10px;align-content:start}.pod{border:1px solid var(--line);border-radius:12px;padding:10px 14px;background:var(--bg)}
 .ccp .pod h3{margin:0 0 8px;font-size:16.5px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}.pod.quiet{opacity:.92}
@@ -2788,7 +2789,7 @@ function ai4icStep() {  // v3.7.1 Step 6 · 🤖 AI4IC Engineering Side-Board
   const tr = (a.tracks || []).filter(t => t.weight > 0).length;
   return [{id: 's6', req: false, ai: true, done: on,
     pill: on ? `🟢 Active · ${x.board || 0} board / ${x.pool || 0} pool` : '⚪ Optional (Off)',
-    sum: `🎛️ ${tr} track${tr === 1 ? '' : 's'} · ${(a.vip_authors || []).length} VIPs · ${(a.anchors || []).length} anchors · 🧠 taste ${taste ? 'on' : `off (${nt}+ / ${nn}−)`}`}];
+    sum: `🎛️ ${tr} track${tr === 1 ? '' : 's'} × ${a.per_track_size || 5} = ${tr * (a.per_track_size || 5)} slots · ${(a.vip_authors || []).length} VIPs · ${(a.anchors || []).length} anchors · 🧠 taste ${taste ? 'on' : `off (${nt}+ / ${nn}−)`}`}];
 }
 function renderAi4ic() {  // v3.7.1: the 🤖 AI4IC card lives in Step 6 (was inside Step 3's fine-tune block)
   const st = $('#s6'); if (!st) return;
@@ -3656,7 +3657,7 @@ function renderRepoStats() {
     : 'You share no curation: only the clean corpus (papers, abstracts, digests) goes to the repo.';
 }
 // v3.5.0: 🤖 AI4IC board settings (config.json "ai4ic"; gate lists and venue regexes stay in the file)
-// v3.6.0: + the four Engineering Focus Tracks (weight + keyword chips), custom keywords, VIP authors, anchors,
+// v3.6.0: + the Engineering Focus Tracks (v3.8.0: five, ⚡ Mixed-Signal added; weight + keyword chips), custom keywords, VIP authors, anchors,
 // and 🔄 Save & Refresh AI4IC Board (--ai4ic-refresh, 0 tokens)
 function normId(x) {  // = ai4ic.norm_id: an arXiv id in any form → 10.48550/arxiv.<id>; a DOI → lower case; else ''
   x = String(x || '').trim().replace(/^https?:\/\/(dx\.)?doi\.org\//i, '').replace(/[.,;]+$/, '');
@@ -3684,16 +3685,28 @@ function ai4icCard() {
     h('div', {class: 'row'}, h('b', {}, t.icon + ' ' + t.label),
       h('label', {title: `ai4ic.tracks.${t.k}.weight: added once when any keyword matches (+2 when one is in the title); 0 = off`}, 'Track weight ',
         h('input', {class: 'in w', type: 'number', min: 0, max: 10, step: 1, value: t.weight,
-          oninput: e => { t.weight = Number(e.target.value); e.target.closest('.aitrack').classList.toggle('off', !(t.weight > 0)); changed(); }})),
+          oninput: e => { const v = Number(e.target.value), good = e.target.value !== '' && Number.isInteger(v) && v >= 0 && v <= 10;
+            e.target.classList.toggle('bad', !good); e.target.title = good ? '' : 'A whole number from 0 (off) to 10';
+            if (!good) return;  // v3.8.0: validated (the server checks it again on 💾 Save)
+            t.weight = v; e.target.closest('.aitrack').classList.toggle('off', !(v > 0)); quotaTxt(); changed(); }})),
       h('span', {class: 'muted small'}, `${t.keywords.length} keyword${t.keywords.length === 1 ? '' : 's'}`)),
     chips(t.keywords, {placeholder: 'add a phrase…', check: v => v.length > 80 ? 'At most 80 characters' : null}));
   const nt = x.taste_pos || 0, nn = (x.taste_neg || 0) + (x.taste_implicit || 0);
+  function quotaLine() { const n = a.tracks.filter(t => t.weight > 0).length, p = a.per_track_size || 5;
+    return `= ${p} per track · ${p * n} total (${n} active track${n === 1 ? '' : 's'})`; }
+  function quotaTxt() { const q = $('#aiquota'); if (q) q.textContent = quotaLine(); }
   return h('div', {id: 'ai4ic'},
     h('h3', {}, '🤖 AI4IC board ', h('span', {class: 'tip muted small', title: 'A rolling side board next to your pillars and 🌍 Beyond IEEE: AI / LLM methods for analog & mixed-signal IC design, from arXiv, TCAD / DAC / ICCAD / DATE / ICLAD / ISEDA / MLCAD / NeurIPS / ICLR / ICML (OpenAlex) and your own off-pillar IEEE papers. Never a pillar: pillar scoring is untouched. A paper must pass the dual-key gate (AI method AND IC-design task); the tracks, keywords, VIPs and taste below only rank the papers that passed. 0 IEEE API calls; one Sonnet call digests the board.'}, 'ⓘ'),
       a.enabled ? h('span', {class: 'muted small'}, ` · ${x.board || 0} on the board · 🏛️ ${x.pinned || 0} pinned · ${x.pool || 0} in the pool`) : null),
     h('div', {class: 'row'}, toggle(a, 'enabled', 'enabled', 'Run the AI4IC sources on the daily run and show the 🤖 AI4IC view in DASHBOARD.html and its own report, AI4IC_BOARD.html (v3.7.1: not in the weekly report)'),
       toggle(a, 'exclude_digital', 'exclude digital-only work', 'Drop RTL / Verilog / logic synthesis / SAT / SRAM / CIM / accelerator papers unless an analog, transistor, SPICE, schematic or custom-layout cue is present'),
-      num('board_size', 1, 30, 'board size', 'ai4ic.board_size: undocumented papers on the board at once (✅ / ⭐ / 🗄️ frees a slot; 🏛️ / 📌 pins don\'t count)'),
+      h('label', {title: 'ai4ic.per_track_size (v3.8.0): undocumented papers per active track (weight > 0); each paper fills the slot of its strongest track; ✅ / ⭐ / 🗄️ frees a slot for that track; 🏛️ / 📌 pins don\'t count'}, 'per track ',
+        h('input', {class: 'in w', type: 'number', min: 1, max: 10, step: 1, value: a.per_track_size,
+          oninput: e => { const v = Number(e.target.value), good = e.target.value !== '' && Number.isInteger(v) && v >= 1 && v <= 10;
+            e.target.classList.toggle('bad', !good); e.target.title = good ? '' : 'A whole number from 1 to 10';
+            if (!good) return;
+            a.per_track_size = v; quotaTxt(); changed(); }})),
+      h('span', {class: 'muted small aiquota', id: 'aiquota'}, quotaLine()),
       num('pool_days', 30, 1095, 'pool days', 'ai4ic.pool_days: how far back the weekly pool search reaches')),
     h('h4', {}, '🎯 Engineering Focus Tracks ', h('span', {class: 'tip muted small', title: 'Each matched track adds its weight once (0 = off, up to 10), +2 if a keyword is in the title, and tags the paper (🎛️ / 📐 / 🔄 / 🧱 badges and the DASHBOARD 🤖 AI4IC track filter). A paper hitting several tracks ranks highest. Keywords match whole words; a hyphen or space matches either, plurals and -based / -driven suffixes too.'}, 'ⓘ')),
     h('div', {class: 'aitracks'}, ...a.tracks.map(track)),

@@ -1,4 +1,4 @@
-# 📡 Engineer Paper Radar (v3.7.1)
+# 📡 Engineer Paper Radar (v3.8.0)
 
 **A free, local radar for new engineering and science papers, tuned to your own research.**
 
@@ -31,8 +31,32 @@ bioRxiv / medRxiv）** 以及 **化学与材料**。纯 Python 标准库：无�
 `STARTUP.html` 配置和运行，用 `DASHBOARD.html` 阅读和标记。`config.json`、数据库和 `output/` 只在你的电脑上，不进 Git。
 团队可选用私有数据仓库共享干净语料和各自的标记。每周五：07:00 拉取并在本地生成周报，上午整理，12:00 上传。
 
-## ✨ What's new in v3.7.1
-*v3.7.1 亮点*
+## ✨ What's new in v3.8.0
+*v3.8.0 亮点*
+
+1. **⚡ Track 5: Mixed-Signal, Custom-Cell & ULV Synthesis (v3.8.0):** the 🤖 AI4IC board gains a fifth Engineering
+   Focus Track, `mixed_signal` (badge **⚡ Mixed-Signal**, weight 5), for AI work on sensor and mixed-signal chips
+   where plain RTL + P&R is not enough: mixed-signal / synthesizable AMS co-design (OpenFASoC, synthesizable SAR /
+   TDC / digital LDO), transistor-level and custom-cell synthesis (logic-to-layout cells), and ultra-low-voltage /
+   near- or sub-threshold library characterization (Liberty Variation Format, non-Gaussian delay and hold-time
+   variation, SPICE-accurate timing). `exclude_digital` still drops pure digital work (Verilog / RTL generation and
+   its benchmarks, CPUs, RISC-V, GPUs, NoCs, logic synthesis / SAT, SRAM macros, CIM and accelerators); a narrow
+   bridge (`ai4ic.ms_bridge`) now lets an AI method on one of those transistor / AMS-grounded problems through.
+   While the track is on, extra arXiv and OpenAlex searches and the JSSC / TCAS-I / TVLSI venues feed the pool.\
+   🤖 AI4IC 新增第 5 个工程方向 ⚡ 混合信号、定制单元与超低压综合：混合信号 / 可综合模拟协同设计、晶体管级与定制单元综合、
+   近阈值 / 亚阈值单元库（LVF）表征。纯数字工作（Verilog / RTL 生成、CPU、RISC-V、GPU、SRAM、存算、加速器）仍被排除。
+2. **🧮 5 per track × 5 tracks = 25 board slots (v3.8.0):** `ai4ic.per_track_size` (default 5) replaces the flat
+   `board_size` (10), so one busy track can no longer take the whole board. Each paper fills the slot of its strongest
+   track (weight + title bonus; ties go to the track with more free slots) and still shows all its badges; a track
+   whose pool runs dry borrows papers that carry its badge. ✅ / ⭐ / 🗄️ frees a slot for that same track.
+   `AI4IC_BOARD.html` / `.md` list the board under one heading per track; the dashboard's 🤖 AI4IC bar has a
+   ⚡ Mixed-Signal filter; `STARTUP.html` Step 6 edits `per_track_size` (shows "5 per track · 25 total") and the new
+   track, with validated numbers. Digests run in batches of at most 10 papers per `claude -p` call (at most 3 calls a
+   run; the rest keep 🧮 drafts until the next run). A config with only `board_size` keeps its total, split per track;
+   `board_size` above `per_track_size` × active tracks adds flexible slots.\
+   看板改为每个方向 5 篇、共 25 篇；每篇论文占其最强方向的名额，报告按方向分组；摘要每次最多 10 篇一批。
+
+Earlier v3.7.1 highlights: *v3.7.1 亮点：*
 
 1. **🤖 AI4IC gets its own report and its own setup step (v3.7.1):** the 🤖 AI4IC board is no longer part of the
    weekly report. `Weekly_Briefings/<week>.md` / `.html` and the Friday synthesis keep your pillars and
@@ -487,9 +511,9 @@ sets it. Below, six numbered steps (1–3 core setup, 4–6 optional) open by th
    🌐 Virtual Mesh LAN Hub), and one line linking to your venues (Step 1) and schedule (Step 2).\
    **第 5 步 · 高级设置与增强（可选）**：IEEE 密钥、Claude 摘要模式、口味模型、部署方式，以及指向期刊会议（第 1 步）和计划（第 2 步）的链接。
 6. **Step 6 · 🤖 AI4IC Engineering Side-Board (optional, v3.7.1):** the [🤖 AI4IC board](#the--ai4ic-board) switch,
-   Engineering Focus Tracks, custom keywords, VIPs, anchors, takeaway target, arXiv categories and
-   **🔄 Save & Refresh AI4IC Board**. Its pill reads 🟢 Active · N board / M pool or ⚪ Optional (Off).\
-   **第 6 步 · 🤖 AI4IC 工程侧板（可选）**：AI4IC 开关、四个工程方向、自定义关键词、VIP、锚点和一键重新排序。
+   five Engineering Focus Tracks (v3.8.0: ⚡ Mixed-Signal added), papers per track (`per_track_size`, 5 → 25 slots),
+   custom keywords, VIPs, anchors, takeaway target, arXiv categories and **🔄 Save & Refresh AI4IC Board**. Its pill reads 🟢 Active · N board / M pool or ⚪ Optional (Off).\
+   **第 6 步 · 🤖 AI4IC 工程侧板（可选）**：AI4IC 开关、五个工程方向（每个方向 5 篇）、自定义关键词、VIP、锚点和一键重新排序。
 
 **🎯 How keyword weights work (min_score = 5).** A paper becomes a candidate when the weights of the keywords
 in its title, abstract and index terms add up to `min_score`:
@@ -1020,17 +1044,25 @@ side board of **AI / LLM methods for analog & mixed-signal IC design**, shown as
 daily over `lookback_days`, the whole `pool_days` every `pool_refresh_days`), OpenAlex searches
 (`openalex_queries`, kept only from `venues`) and the off-pillar papers already in your store. A paper needs an AI
 method and an IC-design task; `exclude_digital` drops digital-only work. SPICE, a PDK / process node, silicon, open
-code and benchmarks rank a paper higher, and the best `board_size` (10) stay on the board. Each card's digest ends
+code and benchmarks rank a paper higher, and the best `per_track_size` (5) per active track stay on the board
+(v3.8.0: 5 tracks × 5 = 25; before, a flat `board_size` of 10). Each card's digest ends
 with a **System & Workflow Takeaway** written for `takeaway_target` (leave it empty for a generic analog-designer
 workflow). `python briefing.py --ai4ic-scan` refills the board now and writes `AI4IC_BOARD.md`.
 
 Since v3.7.1 the board is not in the weekly report or the Friday synthesis: it has its own report,
 `output/AI4IC_BOARD.html` / `.md` (📄 Open AI4IC Report on the dashboard's 🤖 AI4IC bar; ✅ / ⭐ / 🗄️ boxes),
-rewritten on every run while `ai4ic.enabled` is on.
+rewritten on every run while `ai4ic.enabled` is on. Since v3.8.0 it lists the board under one heading per track.
 
-Since v3.6.0 the board is ranked by four **Engineering Focus Tracks** (`ai4ic.tracks`: 🎛️ sizing, 📐 schematic,
-🔄 migration, 🧱 layout, each `{"weight": 0–10, "keywords": [...]}`), `custom_keywords`, `vip_authors` /
-`vip_boost`, `anchors` (🏛️ pinned outside `board_size`) and its own taste model; the dashboard has a 🤖 AI4IC view
+**⚡ Mixed-Signal and the digital filter (v3.8.0).** `exclude_digital` (on by default) keeps pure digital work out:
+Verilog / RTL generation and its benchmarks (VerilogEval, RTLLM), CPUs, RISC-V, GPUs, NoCs, logic synthesis / SAT,
+SRAM macros, CIM and accelerators. An AI method aimed at a transistor / AMS-grounded problem passes anyway:
+mixed-signal / synthesizable AMS co-design (OpenFASoC, synthesizable SAR / TDC / digital LDO), transistor-level and
+custom-cell synthesis, or ULV / near- / sub-threshold library characterization (LVF, non-Gaussian variation,
+SPICE-accurate timing). Such papers carry the ⚡ Mixed-Signal track.
+
+Since v3.6.0 the board is ranked by the **Engineering Focus Tracks** (`ai4ic.tracks`: 🎛️ sizing, 📐 schematic,
+🔄 migration, 🧱 layout and, since v3.8.0, ⚡ mixed_signal, each `{"weight": 0–10, "keywords": [...]}`),
+`custom_keywords`, `vip_authors` / `vip_boost`, `anchors` (🏛️ pinned outside the quota) and its own taste model; the dashboard has a 🤖 AI4IC view
 with one filter per track. Since v3.7.0 (`--ai4ic-lineage`, also in the daily run) OpenAlex adds references and key
 prior work, an arXiv preprint you keep is linked to its later venue version (📈 Preprint → Venue Delta, a cite.bib
 hint for ⭐ preprints), and a paper citing an anchor or a ✅ / ⭐ AI4IC paper gets +4 `cites_ai4ic_anchor`. With
@@ -1580,7 +1612,7 @@ If Engineer Paper Radar helps your research, please cite it. GitHub's **"Cite th
   author    = {jdong-p},
   title     = {{Engineer Paper Radar: Automated Literature Intelligence, Verification Filtering, and Federated Curation}},
   year      = {2026},
-  version   = {3.7.1},
+  version   = {3.8.0},
   url       = {https://github.com/jdong-p/engineer-paper-radar},
   license   = {MIT},
   note      = {Contributors: Daidingxx}

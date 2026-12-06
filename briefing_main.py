@@ -146,6 +146,7 @@ Papers (JSON):
 """
 
 AI4IC_VER = "ai4ic-v1"
+AI4IC_BATCH, AI4IC_MAX_BATCHES = 10, 3  # v3.8.0: ≤ 10 papers per claude -p call, ≤ 3 calls a run (25-slot board)
 AI4IC_PROMPT = """You are a senior analog/mixed-signal IC designer who also follows AI for IC design (LLM agents,
 RL / Bayesian sizing, GNN layout, generative topology synthesis). Write in English. Use ONLY each paper's title
 and abstract; never invent numbers, model names or claims ("not stated" when missing).
@@ -527,18 +528,28 @@ def digest_ai4ic(store, cfg, log, mode="full"):
     todo = [p for p in store.where("grp='ai4ic' AND status IN ('candidate','reported','pinned') AND "
                                    "COALESCE(user_mark,'normal')='normal' AND COALESCE(cited,0)=0")
             if p.get("digest_ver") != AI4IC_VER]
+    todo.sort(key=lambda p: (p.get("status") != "pinned", -(p.get("score") or 0)))  # pins, then the best cards first
     drafts = [p for p in todo if not p.get("digest")]
     for p in drafts:  # never a blank card: a draft first, replaced by the Claude digest when it comes
         store.update(p["doi"], {"digest": drafter.draft_ai4ic(p, cfg), "digest_ver": drafter.DRAFT_VER,
                                 "digest_src": "draft", "draft_conf": None})
     if mode == "draft":
         return len(drafts)
-    try:
-        return _run_digests(todo, ai4ic_prompt(cfg), AI4IC_VER, _ai4ic_payload, store, cfg, log, "AI4IC papers")
-    except Exception as e:
-        log(f"  AI4IC digests failed ({str(e)[:300]}): 🧮 drafts meanwhile, retried next run")
-        mark_fallback(store, [p["doi"] for p in todo])
-        return len(drafts)
+    # v3.8.0: batches of ≤ AI4IC_BATCH papers (a 25-card board never truncates one long answer), at most
+    # AI4IC_MAX_BATCHES calls a run; the rest keep their 🧮 drafts and are digested on the next run
+    done, cap = 0, AI4IC_BATCH * AI4IC_MAX_BATCHES
+    for i in range(0, min(len(todo), cap), AI4IC_BATCH):
+        batch = todo[i:i + AI4IC_BATCH]
+        try:
+            done += _run_digests(batch, ai4ic_prompt(cfg), AI4IC_VER, _ai4ic_payload, store, cfg, log,
+                                 f"AI4IC papers (batch {i // AI4IC_BATCH + 1})")
+        except Exception as e:
+            log(f"  AI4IC digests failed ({str(e)[:300]}): 🧮 drafts meanwhile, retried next run")
+            mark_fallback(store, [p["doi"] for p in todo[i:]])
+            return done + len(drafts)
+    if len(todo) > cap:
+        log(f"  AI4IC: {len(todo) - cap} more card(s) keep their 🧮 drafts until the next run")
+    return done
 
 
 def _ai4ic_payload(p):
@@ -814,7 +825,7 @@ def auth_note(store, cfg):
     return HEALTH["expired_this_run"] or (store.meta("claude_health") or {}).get("state") == "auth_expired"
 
 
-def _ai4ic_card(i, p, today, notes):
+def _ai4ic_card(i, p, today, notes, level="###"):
     """One 🤖 AI4IC card: track badges + gate tags, digest, the ✅ / ⭐ / 🗄️ boxes, lineage and Relations lines."""
     hs = p.get("hits") or []
     pick = lambda pre: ", ".join(h.split(":", 1)[1] for h in hs if h.startswith(pre))
@@ -823,7 +834,7 @@ def _ai4ic_card(i, p, today, notes):
     trk = " ".join(TRACK_BADGE.get(t, t) for t in ai4ic.track_tags(hs))  # v3.6.0 engineering tracks
     tags = (trk + " · " if trk else "") + tags
     pre = " · 📝 preprint" if p["doi"].startswith("10.48550/") else ""
-    L = [f"### 🤖 {i}. {p['title']}" + (" 🆕" if p["first_seen"] == today.isoformat() else ""),
+    L = [f"{level} 🤖 {i}. {p['title']}" + (" 🆕" if p["first_seen"] == today.isoformat() else ""),
          f"*{p.get('venue_name') or p['venue']}*{pre} · {p['published']} · {_authors(p)} · DOI "
          f"[{p['doi']}](https://doi.org/{p['doi']}) · score {p.get('score') or 0} · {tags}", "",
          p.get("digest") or "_Digest pending (next run)._", curation.line(p), ""]
@@ -847,7 +858,8 @@ def ai4ic_board_md(store, cfg, today, dry=False):
     pool = store.where("grp='ai4ic' AND status='pool'")
     L = [f"# 🤖 AI4IC Board: AI for Analog & Mixed-Signal IC Design", "",
          f"> Updated {datetime.now():%a %d %b %Y %H:%M}{' (dry run)' if dry else ''} · {len(board)} on the board · "
-         f"{len(pinned)} 🏛️ pinned · {len(pool)} in the pool · [Dashboard](DASHBOARD.html#ai4ic) · "
+         f"{len(pinned)} 🏛️ pinned · {len(pool)} in the pool · {ai4ic.quota(cfg)[0]} per track · "
+         f"[Dashboard](DASHBOARD.html#ai4ic) · "
          f"[Tune AI4IC Focus](STARTUP.html#ai4ic)", "",
          "_A rolling side board, not a pillar and not part of the weekly report: papers passed the AI4IC gate (AI "
          "method + IC-design task, digital-only work excluded) and are ranked by rigour (SPICE, PDK, silicon, open "
@@ -865,11 +877,39 @@ def ai4ic_board_md(store, cfg, today, dry=False):
         L += ["## 🏛️ Pinned anchors", ""]
         for i, p in enumerate(pinned, 1):
             L += _ai4ic_card(f"A{i}", p, today, notes)
-    L += ["## 🤖 Board", ""]
+    # v3.8.0: one sub-heading per Engineering Focus Track; each paper once, under the track whose slot it fills
+    per, act, total = ai4ic.quota(cfg)
+    sl = ai4ic.slots(store)
+    groups, other = {t["k"]: [] for t in ai4ic.tracks_of(cfg)}, []
+    for p in board:
+        k = ai4ic.slot_of(p, cfg, sl)
+        (groups[k] if k in groups else other).append(p)
+    L += ["## 🤖 Board", "",
+          f"_{per} per track × {len(act)} active track{'s' if len(act) != 1 else ''} = {total} open slots. Each paper is "
+          "listed once, under the track whose slot it fills, with all its track badges; ✅ / ⭐ / 🗄️ frees the slot for "
+          "the next paper of that track._", ""]
     if not board:
         L += ["_The board is empty: the next run (or `--ai4ic-scan`) refills it from the pool._", ""]
-    for i, p in enumerate(board, 1):
-        L += _ai4ic_card(i, p, today, notes)
+    n = 0
+    undoc = lambda ps: sum(1 for p in ps if (p.get("user_mark") or "normal") == "normal" and not p.get("cited"))
+    for t in ai4ic.tracks_of(cfg):
+        ps = groups[t["k"]]
+        on = t["k"] in act
+        if not ps and not on:
+            continue
+        L += [f"### {t['icon']} {t['heading']}", "",
+              (f"_{undoc(ps)} / {per} open slots filled_" if on else "_weight 0: off, no slots_")
+              + (f" · {len(ps) - undoc(ps)} documented" if len(ps) > undoc(ps) else ""), ""]
+        if not ps:
+            L += ["_No paper on the board for this track yet: the pool has none (the next pool search may)._", ""]
+        for p in ps:
+            n += 1
+            L += _ai4ic_card(n, p, today, notes, "####")
+    if other:
+        L += ["### 🧩 Other (no active track)", ""]
+        for p in other:
+            n += 1
+            L += _ai4ic_card(n, p, today, notes, "####")
     return "\n".join(L) + "\n"
 
 
