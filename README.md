@@ -1,4 +1,4 @@
-# 📡 Engineer Paper Radar (v3.8.3)
+# 📡 Engineer Paper Radar (v3.8.4)
 
 **A free, local radar for new engineering and science papers, tuned to your own research.**
 
@@ -34,6 +34,11 @@ bioRxiv / medRxiv）** 以及 **化学与材料**。纯 Python 标准库：无�
 ## ✨ What's new in v3.8.1
 *v3.8.1 亮点*
 
+> **v3.8.4:** the Control Center's job runner calls an optional `Jobs.on_idle(action)` when its last job (for
+> example the ✨ AI Refine queue) ends, so a server that also rebuilds pages on clicks can rebuild once from the
+> newest store instead of overwriting a just-refined page. No change for the Starter's own pages.\
+> v3.8.4：任务结束时的回调（`Jobs.on_idle`），避免点击触发的页面重建覆盖刚精炼的结果。
+>
 > **v3.8.3 (fix):** **✨ AI Refine works again and queues.** Since v3.4.0 the server dropped the paper's DOI, so
 > the dashboard button ran `--refine=<doi>` and stopped at once. Now each click joins a queue on the radar server
 > (up to 20 papers, one after another; a click while the 07:00 run or another job runs waits for it instead of
@@ -1658,7 +1663,7 @@ If Engineer Paper Radar helps your research, please cite it. GitHub's **"Cite th
   author    = {jdong-p},
   title     = {{Engineer Paper Radar: Automated Literature Intelligence, Verification Filtering, and Federated Curation}},
   year      = {2026},
-  version   = {3.8.3},
+  version   = {3.8.4},
   url       = {https://github.com/jdong-p/engineer-paper-radar},
   license   = {MIT},
   note      = {Contributors: Daidingxx}

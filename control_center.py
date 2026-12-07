@@ -1458,6 +1458,7 @@ class Jobs:
         self.rcur = None  # the DOI being refined now
         self.rdone = {}  # doi → {"ok": bool, "t": iso, "why": str}, the last REFINE_KEEP results
         self.rwait = False  # a thread waits for another job / an external run to end, then starts the queue
+        self.on_idle = None  # v3.8.4: callback(action) when the last job ends (radar_sync_server: the final rebuild)
 
     def view(self, since=0):
         with self.lock:
@@ -1666,6 +1667,11 @@ class Jobs:
             except Exception:
                 pass
             self._kick()  # v3.8.3: ✨ AI Refine clicks queued during this job start now
+            if self.on_idle and not self.view()["running"]:  # v3.8.4: nothing queued behind it
+                try:
+                    self.on_idle(action)
+                except Exception:
+                    pass
 
 
 def kill_tree(pid):
@@ -2378,7 +2384,7 @@ def render(data):
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=5">
 <title>{NAME} — Setup &amp; Control Center</title><style>{html_renderer.CSS}{CSS}</style></head>
-<body class="ccp"><header class="bar"><h1>⚙️ Setup &amp; Control Center <span class="muted small">v3.8.3</span></h1>
+<body class="ccp"><header class="bar"><h1>⚙️ Setup &amp; Control Center <span class="muted small">v3.8.4</span></h1>
 <span id="mode" class="btn pill" title="">⏳ Connecting…</span>
 <span id="dirty" class="dirty" hidden>● unsaved changes</span>
 <button class="btn sec" onclick="theme()" title="light/dark">◐</button></header>
@@ -4313,7 +4319,7 @@ const BIBTEX = `@software{jdong_engineer_paper_radar_2026,
   author    = {jdong-p},
   title     = {{Engineer Paper Radar: Automated Literature Intelligence, Verification Filtering, and Federated Curation}},
   year      = {2026},
-  version   = {3.8.3},
+  version   = {3.8.4},
   url       = {https://github.com/jdong-p/engineer-paper-radar},
   license   = {MIT},
   note      = {Contributors: Daidingxx}
